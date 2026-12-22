@@ -339,6 +339,10 @@
     "prober": [
       "google:gemini-3.5-flash-lite",
       "google:gemini-3.8-flash"
+    ],
+    "reviewer": [
+      "google:gemini-3.8-flash",
+      "google:gemini-3.5-flash-lite"
     ]
   },
   "budgetUsd": 5,
