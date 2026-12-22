@@ -275,7 +275,7 @@ SPEC.md is the source of truth; do not edit it. Write all code yourself. Do not 
 Read SPEC.md sections 6, 8 and 19. Build phase 10: src/workers.ts and the changes in night.ts.
 
 Worktrees per worker with a node_modules junction or symlink, sharded queues by
-sha1(unit) mod workers, the supervisor running mutate-unit and rescore-unit jobs, Stryker
+sha256(unit) mod workers, the supervisor running mutate-unit and rescore-unit jobs, Stryker
 concurrency split for verify runs, merging worker branches into the night branch every 30
 minutes and at the end, and reuse of worktrees and queues after a restart.
 

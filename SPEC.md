@@ -99,7 +99,7 @@ after a kill rebuilds its state.
 | kind | idempotencyKey | payload | priority |
 |---|---|---|---|
 | `mutate-unit` | `unit:<source path>` | `{ unit }` | from the Sonar rank (section 9) |
-| `kill-mutant` | `mutant:<source path>:<startLine>:<startCol>-<endLine>:<endCol>:<mutatorName>:<sha1(replacement)[0..8]>` | `{ unit, mutant }` | the unit's priority |
+| `kill-mutant` | `mutant:<source path>:<startLine>:<startCol>-<endLine>:<endCol>:<mutatorName>:<sha256(replacement)[0..8]>` | `{ unit, mutant }` | the unit's priority |
 | `rescore-unit` | `rescore:<source path>` | `{ unit }` | `low` |
 
 - **Heartbeat:** while a job runs, renew its lease every 10 s with `renewLease`. Stryker runs take
@@ -457,7 +457,7 @@ process.
 - **Worktrees.** Worker `n` has a git worktree `work/target-w<n>` on branch
   `graveyard/night-<night>-w<n>`, created from the night branch, each with its own
   `node_modules` junction (Windows) or symlink to `work/target/node_modules`.
-- **Sharded queues.** Units are assigned to workers by `sha1(unit source path) mod workers`. Each
+- **Sharded queues.** Units are assigned to workers by `sha256(unit source path) mod workers`. Each
   worker has its own queue file `runs/<night>/queue-w<n>.jsonl` for its `kill-mutant` jobs, so two
   workers never touch the same graveyard file and need no locks. `mutate-unit` and `rescore-unit`
   jobs stay in the main queue and are run by the supervisor, one at a time.
