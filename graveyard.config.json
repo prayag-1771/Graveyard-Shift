@@ -313,6 +313,10 @@
     }
   ],
   "writer": "tirion",
+  "tirion": {
+    "providerProfile": "claude_code",
+    "baseModel": "claude-sonnet-5-6"
+  },
   "models": {
     "triage": "google:gemini-3.5-flash",
     "writer": "google:gemini-3.8-flash"

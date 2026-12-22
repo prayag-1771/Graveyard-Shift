@@ -231,10 +231,16 @@ from step 2, the triage hint, earlier failures, and these rules:
 ```
 
 Pass only the variables Tirion needs: `PATH`, `USERPROFILE`, `LOCALAPPDATA`, `APPDATA`, `TEMP`,
-`TIRION_HOME` if set, and, when Sonar is configured, `TIRION_VORTEX_TOKEN`, `TIRION_VORTEX_CLOUD`,
+`TIRION_HOME` if set, the model choice (`TIRION_BUILD_PROVIDER_PROFILE`, `TIRION_BUILD_BASE_MODEL`,
+`TIRION_REASONING_EFFORT`) if set, and, when Sonar is configured, `TIRION_VORTEX_TOKEN`, `TIRION_VORTEX_CLOUD`,
 `TIRION_VORTEX_ORGANIZATION` and `TIRION_VORTEX_PROJECT`, so Vortex reviews each test. Parse
 `final_text`, `outcome.status`, `session_id` and `usage` from stdout. Log the session id: the
 session can be opened later in Tirion Desktop.
+
+The model Tirion uses comes from `config.tirion` (`{ "providerProfile": "claude_code", "baseModel":
+"claude-sonnet-5-6" }`, both optional), passed to it as `TIRION_BUILD_PROVIDER_PROFILE` and
+`TIRION_BUILD_BASE_MODEL`; a value already in the environment wins. A night started by the scheduler
+(section 22) has no shell environment, so the config is what makes it work there.
 
 **Omega writer** (`src/agents/omegaWriter.ts`): an Omega agent (`config.models.writer`, for
 example `google:gemini-3.5-pro`) with three tools, all limited to the target directory:
