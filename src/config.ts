@@ -1,0 +1,274 @@
+// Loads graveyard.config.json and .env, and validates every field the spec uses.
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+export interface TargetConfig {
+  name: string;
+  repo: string;
+  upstream: string;
+  dir: string;
+  baseBranch: string;
+  nightBranchPrefix: string;
+  install: string;
+  testCommand: string;
+  graveyardFile: string;
+  verifyEnv: Record<string, string>[];
+}
+
+export interface StrykerConfig {
+  concurrency: number;
+  timeoutMs: number;
+  unitTimeoutMinutes: number;
+}
+
+export interface UnitConfig {
+  name: string;
+  source: string;
+  tests: string[];
+}
+
+export type Writer = "tirion" | "omega";
+
+export interface SonarConfig {
+  cloud: "eu" | "us";
+  organization: string;
+  projectKey: string;
+  complexityThreshold: number;
+}
+
+export interface GraveyardConfig {
+  target: TargetConfig;
+  stryker: StrykerConfig;
+  units: UnitConfig[];
+  writer: Writer;
+  models: { triage: string; writer: string };
+  budgetUsd: number;
+  until: string;
+  /** Absent means SonarQube is not configured: units are ranked by line count. */
+  sonar?: SonarConfig;
+  github: { owner: string; repo: string };
+}
+
+export type Env = Record<string, string | undefined>;
+
+export interface LoadedConfig extends GraveyardConfig {
+  rootDir: string;
+  /** Values from .env overlaid with the process environment. */
+  env: Env;
+}
+
+export class ConfigError extends Error {
+  override name = "ConfigError";
+}
+
+/** Parses KEY=VALUE lines. Blank lines and lines starting with # are ignored. */
+export function parseEnv(text: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
+  for (const [index, raw] of lines.entries()) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#")) continue;
+    const equals = line.indexOf("=");
+    const key = line.slice(0, Math.max(equals, 0)).trim();
+    if (!/^[A-Za-z_]\w*$/.test(key)) {
+      // The line is not echoed: it may hold a secret.
+      throw new ConfigError(`.env line ${index + 1}: expected KEY=VALUE`);
+    }
+    let value = line.slice(equals + 1).trim();
+    const quote = value[0];
+    if (value.length >= 2 && (quote === '"' || quote === "'") && value.endsWith(quote)) {
+      value = value.slice(1, -1);
+    }
+    result[key] = value;
+  }
+  return result;
+}
+
+/** Values of variables that look like secrets, so they can be kept out of logs. */
+export function secretValues(env: Env): string[] {
+  return Object.entries(env)
+    .filter(([key]) => /(TOKEN|KEY|SECRET|PASSWORD)$/i.test(key))
+    .map(([, value]) => value ?? "")
+    .filter((value) => value.length >= 6);
+}
+
+type Obj = Record<string, unknown>;
+
+function isObject(value: unknown): value is Obj {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Collects every problem, so one run reports them all. */
+class Validator {
+  errors: string[] = [];
+
+  fail(field: string, expected: string, value: unknown): void {
+    this.errors.push(value === undefined ? `${field}: missing (expected ${expected})` : `${field}: expected ${expected}`);
+  }
+
+  object(value: unknown, field: string): Obj {
+    if (isObject(value)) return value;
+    this.fail(field, "an object", value);
+    return {};
+  }
+
+  array(value: unknown, field: string): unknown[] {
+    if (Array.isArray(value) && value.length > 0) return value;
+    this.fail(field, "a non-empty array", value);
+    return [];
+  }
+
+  string(value: unknown, field: string): string {
+    if (typeof value === "string" && value.trim() !== "") return value;
+    this.fail(field, "a non-empty string", value);
+    return "";
+  }
+
+  matching(value: unknown, field: string, pattern: RegExp, expected: string): string {
+    if (typeof value === "string" && pattern.test(value)) return value;
+    this.fail(field, expected, value);
+    return "";
+  }
+
+  positive(value: unknown, field: string): number {
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+    this.fail(field, "a positive number", value);
+    return 0;
+  }
+
+  positiveInteger(value: unknown, field: string): number {
+    if (typeof value === "number" && Number.isInteger(value) && value > 0) return value;
+    this.fail(field, "a positive integer", value);
+    return 0;
+  }
+
+  oneOf<T extends string>(value: unknown, field: string, allowed: readonly T[]): T {
+    const found = allowed.find((item) => item === value);
+    if (found !== undefined) return found;
+    this.fail(field, allowed.map((item) => `"${item}"`).join(" or "), value);
+    return allowed[0]!;
+  }
+
+  /** A path that stays inside the directory it is relative to. */
+  relativePath(value: unknown, field: string): string {
+    const text = this.string(value, field);
+    if (text && (path.posix.isAbsolute(text) || path.win32.isAbsolute(text) || text.split(/[\\/]/).includes(".."))) {
+      this.errors.push(`${field}: must be a relative path without ".."`);
+    }
+    return text;
+  }
+}
+
+function readTarget(v: Validator, value: unknown): TargetConfig {
+  const t = v.object(value, "target");
+  const testCommand = v.matching(t.testCommand, "target.testCommand", /\{tests\}/, 'a command containing "{tests}"');
+  const graveyardFile = v.matching(t.graveyardFile, "target.graveyardFile", /\{name\}/, 'a path containing "{name}"');
+  const verifyEnv = v.array(t.verifyEnv, "target.verifyEnv").map((entry, i) => {
+    const vars = v.object(entry, `target.verifyEnv[${i}]`);
+    for (const [key, item] of Object.entries(vars)) {
+      if (typeof item !== "string") v.fail(`target.verifyEnv[${i}].${key}`, "a string", item);
+    }
+    return vars as Record<string, string>;
+  });
+  return {
+    name: v.string(t.name, "target.name"),
+    repo: v.string(t.repo, "target.repo"),
+    upstream: v.string(t.upstream, "target.upstream"),
+    dir: v.relativePath(t.dir, "target.dir"),
+    baseBranch: v.string(t.baseBranch, "target.baseBranch"),
+    nightBranchPrefix: v.string(t.nightBranchPrefix, "target.nightBranchPrefix"),
+    install: v.string(t.install, "target.install"),
+    testCommand,
+    graveyardFile,
+    verifyEnv,
+  };
+}
+
+function readUnits(v: Validator, value: unknown): UnitConfig[] {
+  const names = new Set<string>();
+  const sources = new Set<string>();
+  return v.array(value, "units").map((entry, i) => {
+    const field = `units[${i}]`;
+    const u = v.object(entry, field);
+    const unit = {
+      name: v.string(u.name, `${field}.name`),
+      source: v.relativePath(u.source, `${field}.source`),
+      tests: v.array(u.tests, `${field}.tests`).map((test, j) => v.relativePath(test, `${field}.tests[${j}]`)),
+    };
+    // Names label the logs; sources key the queue jobs. Both must be unique.
+    if (unit.name && names.has(unit.name)) v.errors.push(`${field}.name: duplicate unit "${unit.name}"`);
+    if (unit.source && sources.has(unit.source)) v.errors.push(`${field}.source: duplicate source "${unit.source}"`);
+    names.add(unit.name);
+    sources.add(unit.source);
+    return unit;
+  });
+}
+
+function readSonar(v: Validator, value: unknown): SonarConfig {
+  const s = v.object(value, "sonar");
+  return {
+    cloud: v.oneOf(s.cloud, "sonar.cloud", ["eu", "us"]),
+    organization: v.string(s.organization, "sonar.organization"),
+    projectKey: v.string(s.projectKey, "sonar.projectKey"),
+    complexityThreshold:
+      s.complexityThreshold === undefined ? 25 : v.positive(s.complexityThreshold, "sonar.complexityThreshold"),
+  };
+}
+
+export function validateConfig(raw: unknown): GraveyardConfig {
+  if (!isObject(raw)) throw new ConfigError("graveyard.config.json: expected a JSON object");
+  const v = new Validator();
+  const stryker = v.object(raw.stryker, "stryker");
+  const models = v.object(raw.models, "models");
+  const github = v.object(raw.github, "github");
+  const model = (name: "triage" | "writer") =>
+    v.matching(models[name], `models.${name}`, /^[\w-]+:\S+$/, 'a "provider:model" string');
+
+  const config: GraveyardConfig = {
+    target: readTarget(v, raw.target),
+    stryker: {
+      concurrency: v.positiveInteger(stryker.concurrency, "stryker.concurrency"),
+      timeoutMs: v.positiveInteger(stryker.timeoutMs, "stryker.timeoutMs"),
+      unitTimeoutMinutes: v.positive(stryker.unitTimeoutMinutes, "stryker.unitTimeoutMinutes"),
+    },
+    units: readUnits(v, raw.units),
+    writer: raw.writer === undefined ? "tirion" : v.oneOf(raw.writer, "writer", ["tirion", "omega"]),
+    models: { triage: model("triage"), writer: model("writer") },
+    budgetUsd: v.positive(raw.budgetUsd, "budgetUsd"),
+    until: v.matching(raw.until, "until", /^([01]\d|2[0-3]):[0-5]\d$/, "a time as HH:MM"),
+    github: { owner: v.string(github.owner, "github.owner"), repo: v.string(github.repo, "github.repo") },
+  };
+  if (raw.sonar !== undefined) config.sonar = readSonar(v, raw.sonar);
+
+  if (v.errors.length > 0) {
+    throw new ConfigError(`Invalid graveyard.config.json:\n  ${v.errors.join("\n  ")}`);
+  }
+  return config;
+}
+
+/** Returns undefined when the file does not exist. */
+function readOptional(file: string): string | undefined {
+  try {
+    return readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+export function loadConfig(options: { rootDir?: string; env?: Env } = {}): LoadedConfig {
+  const rootDir = path.resolve(options.rootDir ?? process.cwd());
+  const file = path.join(rootDir, "graveyard.config.json");
+  const text = readOptional(file);
+  if (text === undefined) throw new ConfigError(`Config file not found: ${file}`);
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text.replace(/^\uFEFF/, ""));
+  } catch (error) {
+    throw new ConfigError(`${file} is not valid JSON: ${(error as Error).message}`);
+  }
+
+  const dotEnv = parseEnv(readOptional(path.join(rootDir, ".env")) ?? "");
+  return { ...validateConfig(raw), rootDir, env: { ...dotEnv, ...(options.env ?? process.env) } };
+}
