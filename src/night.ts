@@ -26,12 +26,12 @@ import {
   type JobKind,
   type ScanJob,
 } from "./queue.ts";
-import { sourceHash, testsHash } from "./state/hashes.ts";
+import { unitHashes, type UnitHashes } from "./state/hashes.ts";
 import { ledgerPath, openLedger, type Ledger, type MutantEntry, type UnitScan } from "./state/ledger.ts";
 import { runCommand } from "./tools/exec.ts";
-import { checkoutBranch, git } from "./tools/git.ts";
+import { checkoutBranch, git, trailerValues } from "./tools/git.ts";
 import { prioritize, rankBySonar, SonarClient, type FileMeasures, type Priority } from "./tools/sonar.ts";
-import { mutantKey, type Score } from "./tools/stryker.ts";
+import { mutantKey, type Mutant, type Score } from "./tools/stryker.ts";
 import { buildTestCommand } from "./tools/testRunner.ts";
 
 const WRAP_UP_MS = 45 * 60_000;
@@ -71,6 +71,8 @@ export interface NightOptions {
   budgetUsd?: number;
   /** Use runs/<night> and its branch instead of today's date. */
   night?: string;
+  /** Use state/<target>/<ledger>.jsonl instead of ledger.jsonl. */
+  ledger?: string;
   /** Run only these units' jobs; the others are left as they are. */
   units?: string[];
   /** Step 1; defaults to preparing the target clone. */
@@ -237,11 +239,9 @@ export async function rankUnits(config: LoadedConfig, targetDir: string, fetch?:
 /** How much of a unit must be done again. "retry" means no Stryker run. */
 export type Scan = ScanJob | "retry";
 
-export function decideScan(
-  previous: UnitScan | undefined,
-  hashes: { sourceHash: string; testsHash: string },
-): { scan: Scan; why: string } {
+export function decideScan(previous: UnitScan | undefined, hashes: UnitHashes): { scan: Scan; why: string } {
   if (!previous) return { scan: "full", why: "no earlier scan" };
+  if (!Array.isArray(previous.survivors)) return { scan: "full", why: "the last scan has no survivor list" };
   if (previous.sourceHash !== hashes.sourceHash) return { scan: "full", why: "the source changed" };
   if (previous.testsHash !== hashes.testsHash) return { scan: "rescan", why: "the tests changed" };
   return { scan: "retry", why: "nothing changed" };
@@ -249,21 +249,41 @@ export function decideScan(
 
 const SCAN_NAMES = { full: "full scan", rescan: "scan without known-equivalent mutants", retry: "no scan" };
 
-/** Dead mutants of earlier nights whose last attempt is old enough to try again. */
-function deadToRetry({ config, night, ledger }: NightContext, unit: UnitConfig, now: number): MutantEntry[] {
+type RetryReason = "unattempted" | "unmerged" | "dead";
+
+/**
+ * Why a survivor of the last scan is tried again, or undefined when it is not. A kill counts
+ * only once its Mutant-Id is on the base branch.
+ */
+function retryReason(
+  { config, ledger }: NightContext,
+  mutant: Mutant,
+  merged: Set<string>,
+  now: number,
+): RetryReason | undefined {
+  const key = mutantKey(mutant);
+  const entry = ledger?.mutant(key);
+  if (!entry) return "unattempted";
+  if (entry.verdict === "killed") return merged.has(key) ? undefined : "unmerged";
   const age = (config.ledger?.retryDeadAfterDays ?? RETRY_DEAD_AFTER_DAYS) * DAY_MS;
-  const source = unit.source.replaceAll("\\", "/");
-  return (ledger?.mutants() ?? []).filter(
-    (entry) =>
-      entry.verdict === "dead" && entry.night !== night && entry.mutant.file === source && now - Date.parse(entry.at) > age,
-  );
+  return entry.verdict === "dead" && now - Date.parse(entry.at) > age ? "dead" : undefined;
+}
+
+/** The kills on the base branch, and the commit of it that tonight's branch starts from. */
+async function readBase({ config, targetDir }: NightContext): Promise<{ ref?: string; merged: Set<string> }> {
+  // prepareTarget always leaves a clone; a target without one is read as it is on disk.
+  if (!existsSync(path.join(targetDir, ".git"))) return { merged: new Set() };
+  const base = `origin/${config.target.baseBranch}`;
+  // Where the night branch left the base: tonight's own commits never count, also after a restart.
+  const ref = (await git(targetDir, ["merge-base", "HEAD", base])).trim();
+  return { ref, merged: await trailerValues(targetDir, base, "Mutant-Id") };
 }
 
 /** Decides what tonight does with each unit, once per night, and queues it. */
 async function seedQueue(context: NightContext, now: number): Promise<void> {
   const { config, targetDir, nightDir, queue, log, fetch, ledger } = context;
   const queued = new Set(queue.list().map((item) => item.idempotencyKey));
-  // Kept, because tonight's own commits change the hashes that a restart would see.
+  // Kept, so that a restart does not decide a unit a second time.
   const decisionsFile = path.join(nightDir, "decisions.json");
   const decisions = readJson<Record<string, Scan>>(decisionsFile) ?? {};
   const open = (unit: UnitConfig) => !queued.has(`unit:${unit.source}`) && !Object.hasOwn(decisions, unit.source);
@@ -278,18 +298,23 @@ async function seedQueue(context: NightContext, now: number): Promise<void> {
     `ranked ${ranked.length} units (${by}): ${count("high")} high, ${count("normal")} normal, ${count("low")} low`,
   );
 
+  const { ref, merged } = await readBase(context);
   for (const { unit, priority } of ranked.filter((entry) => open(entry.unit))) {
     const previous = ledger?.unit(unit.source);
-    const { scan, why } = decideScan(previous, {
-      sourceHash: sourceHash(targetDir, unit),
-      testsHash: testsHash(targetDir, unit, config.target.graveyardFile),
-    });
+    const hashes = await unitHashes(targetDir, unit, config.target.graveyardFile, ref);
+    const { scan, why } = decideScan(previous, hashes);
     let retries = "";
     if (scan === "retry") {
-      const dead = deadToRetry(context, unit, now);
-      for (const entry of dead) enqueueKillMutant(queue, unit, entry.mutant, priority);
-      if (dead.length > 0) {
-        retries = `, retrying ${dead.length} dead mutant(s)`;
+      const counts = { unattempted: 0, unmerged: 0, dead: 0 };
+      // decideScan chose "retry", so the last scan has its list.
+      for (const mutant of previous!.survivors as Mutant[]) {
+        const reason = retryReason(context, mutant, merged, now);
+        if (reason && enqueueKillMutant(queue, unit, mutant, priority)) counts[reason]++;
+      }
+      retries =
+        `: re-enqueued ${counts.unattempted} never attempted, ` +
+        `${counts.unmerged} killed but not on the base branch, ${counts.dead} dead`;
+      if (counts.unattempted + counts.unmerged + counts.dead > 0) {
         // Rescoring compares with a baseline, which is the last scan's score.
         const scoresFile = path.join(nightDir, "scores.json");
         const scores = readJson<Scores>(scoresFile) ?? {};
@@ -297,7 +322,7 @@ async function seedQueue(context: NightContext, now: number): Promise<void> {
         writeJson(scoresFile, scores);
       }
     } else {
-      enqueueMutateUnit(queue, unit, priority, scan);
+      enqueueMutateUnit(queue, unit, priority, scan, hashes);
     }
     log.log("scout", `${unit.name}: ${SCAN_NAMES[scan]} (${why})${retries}`, { unit: unit.name, scan });
     decisions[unit.source] = scan;
@@ -315,7 +340,8 @@ function recordMutant(
   const mutant = mutantOf(item);
   const key = mutantKey(mutant);
   const at = new Date(now).toISOString();
-  ledger.append({ type: "mutant", key, night, at, ...outcome, ...readWriterRecord(nightDir, key), mutant });
+  const { writer, costUsd } = readWriterRecord(nightDir, key);
+  ledger.append({ type: "mutant", key, night, at, ...outcome, ...(writer && { writer }), costUsd, mutant });
 }
 
 /** Enters what a finished job found into the ledger. */
@@ -339,7 +365,7 @@ function recordResult(context: NightContext, item: WorkQueueItem, result: JsonOb
       testsHash: String(result.testsHash),
       night,
       mutants: Number(result.mutants),
-      survivors: Number(result.survivors),
+      survivors: result.survivors as unknown as Mutant[],
       score: result.score as unknown as Score,
     });
   }
@@ -518,6 +544,7 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
   // Checked before anything is written. Jobs still see the whole config.
   const chosen = options.units ? selectUnits(config, options.units) : config;
   const selected = (item: WorkQueueItem) => !options.units || options.units.includes(unitOf(item).name);
+  const ledgerFile = ledgerPath(config.rootDir, config.target.name, options.ledger);
   const { night, state } = openNight(runsDir, until, now(), options.night);
   const nightDir = path.join(runsDir, night);
   const log = createNightLog(nightDir, {
@@ -537,7 +564,7 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
     budgetUsd: options.budgetUsd ?? config.budgetUsd,
     signal,
     fetch: options.fetch,
-    ledger: openLedger(ledgerPath(config.rootDir, config.target.name), (message) => log.log("system", message)),
+    ledger: openLedger(ledgerFile, (message) => log.log("system", message)),
   };
 
   try {

@@ -57,8 +57,10 @@ export function enqueueMutateUnit(
   unit: UnitConfig,
   priority: WorkQueueItemPriority,
   scan: ScanJob = "full",
+  /** Of the base branch as the night started; the ledger's unit scan records them. */
+  hashes?: { sourceHash: string; testsHash: string },
 ): boolean {
-  return enqueue(queue, "mutate-unit", `unit:${unit.source}`, { unit, scan }, priority);
+  return enqueue(queue, "mutate-unit", `unit:${unit.source}`, { unit, scan, ...hashes }, priority);
 }
 
 export function enqueueKillMutant(

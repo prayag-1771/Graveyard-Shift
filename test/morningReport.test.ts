@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import type { JsonObject } from "@future-agi/omega-core";
+import { updateWriterRecord } from "../src/agents/ladder.ts";
 import { run } from "../src/cli.ts";
 import { keyHash } from "../src/jobs/killMutant.ts";
 import { enqueueKillMutant, enqueueMutateUnit, openQueue } from "../src/queue.ts";
@@ -106,7 +107,7 @@ test("the report has every section, in order, with the night's numbers", (t) => 
 
   for (const line of [
     // (5 + 8) of 20 before, (7 + 8) of 20 after; b got no test, so its score stands.
-    "- Mutation score (units worked on): 65.0% -> 75.0%",
+    "- Mutation score (units scanned tonight): 65.0% -> 75.0%",
     "- Mutants killed: 2",
     "- Tests added: 2",
     "- Pull request: https://github.com/x/y/pull/3 (ready for review)",
@@ -137,6 +138,36 @@ test("the report has every section, in order, with the night's numbers", (t) => 
   assert.doesNotMatch(md, /b: cognitive complexity/);
 });
 
+test("a unit scanned with every mutant already killed counts, with its baseline as the score after", (t) => {
+  const dir = makeProject(["a", "b"]);
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  const nightDir = path.join(dir, "runs", "trial");
+  mkdirSync(nightDir, { recursive: true });
+  const queue = openQueue(nightDir);
+  for (const name of ["a", "b"]) {
+    enqueueMutateUnit(queue, unit(name), "normal");
+    queue.complete(queue.lease("w", { idempotencyKey: `unit:src/${name}.js` })!.leaseId, { result: {} });
+  }
+  queue.close?.();
+  const scores = { a: { source: "src/a.js", baseline: score(10, 0, 0) }, b: { source: "src/b.js", baseline: score(4, 1, 0) } };
+  writeFileSync(path.join(nightDir, "scores.json"), JSON.stringify(scores));
+
+  const md = readFileSync(writeMorningReport(nightDir, projectConfig(dir)).markdown, "utf8");
+  assert.ok(md.includes("- Mutation score (units scanned tonight): 100.0% -> 100.0%"), md);
+  assert.ok(md.includes("| a | 100.0% | 100.0% |") && md.includes("| b | 100.0% | 100.0% |"), md);
+  assert.doesNotMatch(md, /covered by subscription/);
+});
+
+test("the spend line is what counts against the budget; a subscription's share is shown apart", (t) => {
+  const { dir, nightDir } = makeNight(t);
+  updateWriterRecord(nightDir, mutantKey(mutant("a", 3)), { writer: "tirion", addUsd: 0.5, addCoveredUsd: 0.4 });
+  updateWriterRecord(nightDir, mutantKey(mutant("a", 20)), { writer: "tirion", addUsd: 0.25, addCoveredUsd: 0.25 });
+  const md = readFileSync(writeMorningReport(nightDir, projectConfig(dir)).markdown, "utf8");
+  assert.match(md, /Model spend: \$1\.25 of \$5\.00 \(counted against the budget/);
+  assert.ok(md.includes("- Tirion (estimate, covered by subscription): $0.65"), md);
+  assert.ok(md.includes("- Writer tirion: 2 killed, $0.75"), md);
+});
+
 test("the HTML report is self-contained, fits a phone and escapes its text", (t) => {
   const { dir, nightDir } = makeNight(t);
   const html = readFileSync(writeMorningReport(nightDir, projectConfig(dir)).html, "utf8");
@@ -155,7 +186,7 @@ test("a night with nothing to show says so, and report rebuilds a named night", 
   mkdirSync(empty);
   const md = readFileSync(writeMorningReport(empty, projectConfig(dir)).markdown, "utf8");
   assert.match(md, /No tests were added tonight\./);
-  assert.match(md, /Mutation score \(units worked on\): not measured/);
+  assert.match(md, /Mutation score \(units scanned tonight\): not measured/);
   assert.match(md, /None tonight\./);
   assert.match(md, /Nothing\./);
   assert.match(md, /Pull request: none/);

@@ -85,10 +85,26 @@ function parseResult(stdout: string): ResultJson | undefined {
   return undefined;
 }
 
+/** What a run cost: the estimate, and the part of it that a subscription covered. */
+export interface TirionCost {
+  estimatedUsd: number;
+  coveredUsd: number;
+}
+
+/** Missing or unusable fields count as 0. */
+export function tirionCost(usage: unknown): TirionCost {
+  const turn = (usage as { turn?: Record<string, unknown> } | null | undefined)?.turn;
+  const dollars = (value: unknown) => (typeof value === "number" && value > 0 ? value / 1e6 : 0);
+  return {
+    estimatedUsd: dollars(turn?.estimated_usd_micros),
+    coveredUsd: dollars(turn?.subscription_covered_usd_micros),
+  };
+}
+
 export async function tirionWriter(
   request: WriteRequest,
   config: { env: Env; tirion?: TirionConfig },
-  options: TirionOptions & { onSession?: (sessionId: string) => void } = {},
+  options: TirionOptions & { onSession?: (sessionId: string) => void; onCost?: (cost: TirionCost) => void } = {},
 ): Promise<TirionRun> {
   const command = options.command ?? findTirion(config.env);
   if (command === undefined) throw new Error("Cannot find tirion on PATH or in %LOCALAPPDATA%\\Programs\\tirion");
@@ -115,6 +131,8 @@ export async function tirionWriter(
   const result = parseResult(run.stdout);
   const sessionId = result?.session_id ?? "";
   if (sessionId) options.onSession?.(sessionId);
+  // Before any failure is thrown: a run that failed cost money too.
+  options.onCost?.(tirionCost(result?.usage));
   if (run.timedOut) throw new Error(`tirion timed out after ${Math.ceil(run.timeoutMs / 1000)} s`);
 
   const status = result?.outcome?.status;

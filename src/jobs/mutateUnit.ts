@@ -3,7 +3,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { writeJson, readJson, type JobHandler } from "../night.ts";
 import { enqueueKillMutant, unitOf } from "../queue.ts";
-import { graveyardPath, sourceHash, testsHash } from "../state/hashes.ts";
+import { graveyardPath } from "../state/hashes.ts";
 import { mutantKey, runUnit, survivors, type Score } from "../tools/stryker.ts";
 
 export type Scores = Record<string, { source: string; baseline: Score; after?: Score }>;
@@ -13,11 +13,6 @@ export function mutateUnitJob(options: { strykerBin?: string } = {}): JobHandler
     const unit = unitOf(item);
     const dir = path.join(nightDir, "stryker");
     mkdirSync(dir, { recursive: true });
-    // Hashed before the run: the ledger must describe what was scanned.
-    const hashes = {
-      sourceHash: sourceHash(targetDir, unit),
-      testsHash: testsHash(targetDir, unit, config.target.graveyardFile),
-    };
     // Tests of earlier nights that were merged count, or their mutants would survive again.
     const graveyardFile = graveyardPath(config.target.graveyardFile, unit);
     const tests = existsSync(path.join(targetDir, graveyardFile)) ? [...unit.tests, graveyardFile] : unit.tests;
@@ -50,6 +45,13 @@ export function mutateUnitJob(options: { strykerBin?: string } = {}): JobHandler
       unit: unit.name,
       score,
     });
-    return { mutants: score.total, survivors: alive.length, score: { ...score }, ...hashes };
+    const { sourceHash, testsHash } = item.payload;
+    return {
+      mutants: score.total,
+      // All of them, known-equivalent ones too: a later night retries from this list.
+      survivors: JSON.parse(JSON.stringify(alive)),
+      score: { ...score },
+      ...(typeof sourceHash === "string" && typeof testsHash === "string" && { sourceHash, testsHash }),
+    };
   };
 }

@@ -48,6 +48,8 @@ export async function makeTarget(): Promise<string> {
   await git(target, ["config", "core.autocrlf", "false"]);
   await git(target, ["add", "."]);
   await git(target, ["commit", "--quiet", "-m", "first"]);
+  // What a clone has: the base branch as the fork holds it.
+  await git(target, ["update-ref", "refs/remotes/origin/dev", "HEAD"]);
   return dir;
 }
 

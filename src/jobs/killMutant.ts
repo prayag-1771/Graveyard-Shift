@@ -221,6 +221,12 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
         const run = await tirionWriter(request, config, {
           ...options.tirion,
           onSession: (sessionId) => log.log("hunter", `tirion session ${sessionId} for ${label}`, { key, sessionId }),
+          onCost: ({ estimatedUsd, coveredUsd }) => {
+            const counted = Math.max(0, estimatedUsd - coveredUsd);
+            if (counted > 0) context.spend(counted);
+            const covered = Math.min(coveredUsd, estimatedUsd);
+            updateWriterRecord(nightDir, key, { addUsd: estimatedUsd, addCoveredUsd: covered });
+          },
         });
         log.log("hunter", `tirion ${run.status} for ${label}`, { key, finalText: run.finalText, usage: run.usage });
       } catch (error) {

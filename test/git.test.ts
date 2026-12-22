@@ -13,6 +13,7 @@ import {
   pushBranch,
   resetFile,
   status,
+  trailerValues,
 } from "../src/tools/git.ts";
 
 // The developer's own git config (signing, hooks, line endings) must not change the results.
@@ -98,6 +99,18 @@ test("commitFile commits one file only, and the trailer finds it again", async (
   // A trailer that is only a prefix of another is not a match.
   assert.equal(await findCommitByTrailer(repo, trailer.slice(0, -1)), undefined);
   assert.equal(await findCommitByTrailer(repo, "Mutant-Id: none"), undefined);
+});
+
+test("trailerValues reads every trailer in a branch's history, squash messages too", async (t) => {
+  const repo = await tempRepo(t);
+  const commit = (message: string) => git(repo, ["commit", "--quiet", "--allow-empty", "-m", message]);
+  await commit("test: one\n\nMutant-Id: k1");
+  await commit("Night (#3)\n\n* test: two\n\nMutant-Id: k2\n\n* test: three\n\nMutant-Id: k3\n\nnot a Mutant-Id: k4");
+  await git(repo, ["switch", "--quiet", "-c", "night"]);
+  await commit("test: unmerged\n\nMutant-Id: k5");
+  assert.deepEqual([...(await trailerValues(repo, "main", "Mutant-Id"))].sort(), ["k1", "k2", "k3"]);
+  assert.equal((await trailerValues(repo, "night", "Mutant-Id")).size, 4);
+  await assert.rejects(trailerValues(repo, "--all", "Mutant-Id"), /git log failed/);
 });
 
 test("a branch can be pushed, and a failure carries git's message", async (t) => {

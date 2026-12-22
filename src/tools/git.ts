@@ -97,6 +97,14 @@ export async function findCommitByTrailer(repo: string, trailer: string): Promis
   return undefined;
 }
 
+/** The values of every "<key>: <value>" line in the messages of `ref` and its history. */
+export async function trailerValues(repo: string, ref: string, key: string): Promise<Set<string>> {
+  const log = await git(repo, ["log", "--format=%B", "--end-of-options", ref, "--"]);
+  const prefix = `${key}: `;
+  const lines = log.split("\n").map((line) => line.trim());
+  return new Set(lines.filter((line) => line.startsWith(prefix)).map((line) => line.slice(prefix.length)));
+}
+
 export async function pushBranch(repo: string, branch: string, remote = "origin"): Promise<void> {
   await git(repo, ["push", "--set-upstream", remote, `refs/heads/${branch}:refs/heads/${branch}`], {
     timeoutMs: PUSH_TIMEOUT_MS,

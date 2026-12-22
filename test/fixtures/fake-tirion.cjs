@@ -30,6 +30,8 @@ process.stdin.on("end", () => {
     "",
   ].join("\n");
   fs.writeFileSync(path.join(target, "test", "math.graveyard.test.js"), test);
-  process.stdout.write(result(mode === "incomplete" ? "incomplete" : "completed"));
+  const turn = { estimated_usd_micros: 250000, subscription_covered_usd_micros: 200000 };
+  const cost = mode === "costly" ? { usage: { turn } } : {};
+  process.stdout.write(result(mode === "incomplete" ? "incomplete" : "completed", cost));
   process.exitCode = mode === "incomplete" ? 1 : 0;
 });

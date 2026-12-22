@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { UnitConfig } from "../config.ts";
+import { git } from "../tools/git.ts";
 
 const slashes = (file: string) => file.replaceAll("\\", "/");
 
@@ -12,22 +13,41 @@ export function graveyardPath(template: string, unit: UnitConfig): string {
     .replace("{name}", () => unit.name);
 }
 
+export interface UnitHashes {
+  sourceHash: string;
+  testsHash: string;
+}
+
+/** A file's content at `ref`, or in the working tree without one; undefined when it does not exist. */
+async function content(targetDir: string, file: string, ref?: string): Promise<string | Buffer | undefined> {
+  if (ref === undefined) {
+    const full = path.join(targetDir, file);
+    return existsSync(full) ? readFileSync(full) : undefined;
+  }
+  if ((await git(targetDir, ["ls-tree", "--name-only", ref, "--", file])) === "") return undefined;
+  return git(targetDir, ["show", `${ref}:${file}`]);
+}
+
 /** A file that does not exist adds nothing. */
-function hashFiles(targetDir: string, files: string[]): string {
+async function hashFiles(targetDir: string, files: string[], ref?: string): Promise<string> {
   const hash = createHash("sha256");
   for (const file of files) {
-    const full = path.join(targetDir, file);
-    if (existsSync(full)) hash.update(readFileSync(full));
+    const data = await content(targetDir, file, ref);
+    if (data !== undefined) hash.update(data);
   }
   return hash.digest("hex");
 }
 
-export function sourceHash(targetDir: string, unit: UnitConfig): string {
-  return hashFiles(targetDir, [unit.source]);
-}
-
-/** The unit's test files and its graveyard file, concatenated in sorted path order. */
-export function testsHash(targetDir: string, unit: UnitConfig, graveyardTemplate: string): string {
-  const files = new Set([...unit.tests, graveyardPath(graveyardTemplate, unit)].map(slashes));
-  return hashFiles(targetDir, [...files].sort((a, b) => a.localeCompare(b, "en")));
+/** The source, and the test files with the graveyard file, concatenated in sorted path order. */
+export async function unitHashes(
+  targetDir: string,
+  unit: UnitConfig,
+  graveyardTemplate: string,
+  ref?: string,
+): Promise<UnitHashes> {
+  const tests = new Set([...unit.tests, graveyardPath(graveyardTemplate, unit)].map(slashes));
+  return {
+    sourceHash: await hashFiles(targetDir, [slashes(unit.source)], ref),
+    testsHash: await hashFiles(targetDir, [...tests].sort((a, b) => a.localeCompare(b, "en")), ref),
+  };
 }

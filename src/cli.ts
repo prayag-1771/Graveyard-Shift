@@ -14,6 +14,7 @@ import { listNights, moneySpent, rankUnits, readJson, runNight } from "./night.t
 import { countJobs, holderPid, jobLabel, openQueue, unitOf } from "./queue.ts";
 import { writeMorningReport } from "./report/morningReport.ts";
 import { setupFork } from "./setupFork.ts";
+import { LEDGER_NAME, LEDGER_NAME_RULE, ledgerPath } from "./state/ledger.ts";
 
 export const HELP = `Graveyard Shift: mutation testing overnight.
 
@@ -31,6 +32,8 @@ Options:
   --units <name,name>                      night, plan, status: only these units
   --night <name>                           night, plan, status, report: use runs/<name> and the branch
                                            graveyard/night-<name> instead of today's date
+  --ledger <name>                          night, status, report: use state/<target>/<name>.jsonl
+                                           instead of ledger.jsonl
   --config <path>                          Any command: load this config file instead of
                                            ./graveyard.config.json
   --force                                  setup-fork: rewrite the two files on the fork when they
@@ -41,13 +44,14 @@ Options:
 const CONFIG: ParseArgsOptionsConfig = { config: { type: "string" } };
 const NIGHT: ParseArgsOptionsConfig = { ...CONFIG, night: { type: "string" } };
 const UNITS: ParseArgsOptionsConfig = { ...NIGHT, units: { type: "string" } };
+const LEDGER: ParseArgsOptionsConfig = { ledger: { type: "string" } };
 
 const COMMANDS: Record<string, ParseArgsOptionsConfig> = {
   "setup-fork": { ...CONFIG, force: { type: "boolean" } },
   plan: UNITS,
-  night: { ...UNITS, until: { type: "string" }, "budget-usd": { type: "string" } },
-  status: UNITS,
-  report: NIGHT,
+  night: { ...UNITS, ...LEDGER, until: { type: "string" }, "budget-usd": { type: "string" } },
+  status: { ...UNITS, ...LEDGER },
+  report: { ...NIGHT, ...LEDGER },
 };
 
 export interface Output {
@@ -71,7 +75,8 @@ const consoleOutput: Output = {
 const block = (lines: string[]) => lines.map((line) => safeText(line, MAX_LINE_CHARS)).join("\n");
 
 function checkValues(values: Record<string, unknown>): void {
-  const { until, night, units, config } = values;
+  const { until, night, units, config, ledger } = values;
+  if (typeof ledger === "string" && !LEDGER_NAME.test(ledger)) throw new Error(LEDGER_NAME_RULE);
   const budget = values["budget-usd"];
   if (typeof until === "string" && !/^([01]\d|2[0-3]):[0-5]\d$/.test(until)) {
     throw new Error("--until must be a time as HH:MM");
@@ -102,6 +107,7 @@ function load(rootDir: string, values: Record<string, unknown>): { config: Loade
   if (units) selectUnits(config, units);
   // The name is already limited to safe characters; runs/<name> could still be a link elsewhere.
   if (values.night !== undefined) pathInside(rootDir, path.join("runs", values.night as string), "--night");
+  if (values.ledger !== undefined) ledgerPath(rootDir, config.target.name, values.ledger as string);
   return { config, units };
 }
 
@@ -124,6 +130,7 @@ async function night(rootDir: string, values: Record<string, unknown>, output: O
       handlers: { "mutate-unit": mutateUnitJob(), "kill-mutant": killMutantJob(), "rescore-unit": rescoreUnitJob() },
       finish: finishNight,
       night: values.night as string | undefined,
+      ledger: values.ledger as string | undefined,
       units,
       until: values.until as string | undefined,
       budgetUsd: values["budget-usd"] === undefined ? undefined : Number(values["budget-usd"]),

@@ -208,6 +208,29 @@ test("--night cannot follow a link out of the repository", async (t) => {
   assert.deepEqual(readdirSync(outside), []);
 });
 
+test("--ledger takes a plain name only, and cannot follow a link elsewhere", async (t) => {
+  const dir = project(t, ["a"]);
+  for (const command of ["night", "status", "report"]) {
+    for (const name of ["../x", ".x", "a/b", "x".repeat(65), ""]) {
+      assert.equal((await call(dir, command, `--ledger=${name}`)).code, 2, `${command} ${name}`);
+    }
+  }
+  assert.equal((await call(dir, "plan", "--ledger", "x")).code, 2);
+  assert.equal((await call(dir, "status", "--ledger", "trial-1.a_b")).code, 0);
+  assert.equal(existsSync(path.join(dir, "runs")), false);
+
+  const outside = mkdtempSync(path.join(tmpdir(), "graveyard-outside-"));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  mkdirSync(path.join(dir, "state"));
+  symlinkSync(outside, path.join(dir, "state", "dayjs"), "junction");
+  for (const command of ["night", "status", "report"]) {
+    const result = await call(dir, command, "--ledger", "trial");
+    assert.equal(result.code, 1, command);
+    assert.match(result.err, /--ledger: .* resolves outside the repository/);
+  }
+  assert.equal(existsSync(path.join(dir, "runs")), false);
+});
+
 test("night takes all three options from the command line", async (t) => {
   const dir = project(t, ["a", "b"]);
   const origin = path.join(dir, "origin");

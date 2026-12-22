@@ -10,6 +10,9 @@ export function makeProject(unitNames: string[]): string {
   const repoConfig = path.join(import.meta.dirname, "..", "..", "graveyard.config.json");
   const config = JSON.parse(readFileSync(repoConfig, "utf8"));
   config.units = unitNames.map((name) => ({ name, source: `src/${name}.js`, tests: [`test/${name}.test.js`] }));
+  // Which writers the repository itself uses must not change what a test does.
+  delete config.ladder;
+  delete config.models.writerStrong;
   writeFileSync(path.join(dir, "graveyard.config.json"), JSON.stringify(config));
   return dir;
 }

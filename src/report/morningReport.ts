@@ -131,6 +131,11 @@ function writerLines(nightDir: string, kills: readonly WorkQueueItem[]): string[
   return [...writers].map(([writer, t]) => `Writer ${writer}: ${t.killed} killed, $${t.costUsd.toFixed(2)}`);
 }
 
+function coveredLines(nightDir: string, kills: readonly WorkQueueItem[]): string[] {
+  const covered = kills.reduce((sum, item) => sum + (readWriterRecord(nightDir, item.idempotencyKey).coveredUsd ?? 0), 0);
+  return covered > 0 ? [`Tirion (estimate, covered by subscription): $${covered.toFixed(2)}`] : [];
+}
+
 function blocks(nightDir: string, config: LoadedConfig): Block[] {
   const night = path.basename(nightDir);
   const items = readItems(nightDir);
@@ -143,12 +148,17 @@ function blocks(nightDir: string, config: LoadedConfig): Block[] {
   const equivalent = kills.filter((item) => item.result?.verdict === "equivalent");
   const dead = items.filter((item) => item.state === "dead" || item.state === "failed");
   const killedUnits = [...new Set(killed.map((item) => unitOf(item).name))];
-  const worked = [
-    ...new Set(kills.filter((item) => item.state !== "queued" || item.attempts > 0).map((item) => unitOf(item).name)),
+  // A rescore runs Stryker too, so a unit that only retried mutants and killed one is included.
+  const scanned = [
+    ...new Set(
+      items
+        .filter((item) => (item.kind === "mutate-unit" || item.kind === "rescore-unit") && item.state === "done")
+        .map((item) => unitOf(item).name),
+    ),
   ];
   // A unit that got no test has the score it started with.
   const after = (name: string) => (killedUnits.includes(name) ? scores[name]?.after : scores[name]?.baseline);
-  const measured = worked.filter((name) => scores[name] && after(name));
+  const measured = scanned.filter((name) => scores[name] && after(name));
   const overall =
     measured.length === 0
       ? "not measured"
@@ -161,7 +171,7 @@ function blocks(nightDir: string, config: LoadedConfig): Block[] {
     {
       kind: "list",
       items: [
-        `Mutation score (units worked on): ${overall}`,
+        `Mutation score (units scanned tonight): ${overall}`,
         `Mutants killed: ${killed.length}`,
         `Tests added: ${tests}`,
         `Pull request: ${pr ? `${pr.url} (${pr.draft ? "draft" : "ready for review"})` : "none"}`,
@@ -169,11 +179,11 @@ function blocks(nightDir: string, config: LoadedConfig): Block[] {
       ],
     },
   ];
-  if (worked.length > 0) {
+  if (scanned.length > 0) {
     result.push({
       kind: "table",
       head: ["Unit", "Score before", "Score after"],
-      rows: worked.map((name) => [name, percent(scores[name]?.baseline), percent(after(name))]),
+      rows: scanned.map((name) => [name, percent(scores[name]?.baseline), percent(after(name))]),
     });
   }
 
@@ -197,7 +207,8 @@ function blocks(nightDir: string, config: LoadedConfig): Block[] {
         `${kills.filter((item) => item.state === "queued" || item.state === "leased").length} not finished`,
       `All jobs: ${items.filter((item) => item.state === "done").length} done, ${dead.length} dead, ${waiting} not finished`,
       `Model spend: $${moneySpent(nightDir).toFixed(2)} of $${config.budgetUsd.toFixed(2)} ` +
-        "(only models with a price are counted; Tirion's own usage is not)",
+        "(counted against the budget: models with a price, and Tirion's estimate beyond its subscription)",
+      ...coveredLines(nightDir, kills),
       ...writerLines(nightDir, kills),
       ...unfinished(nightDir, items).map((label) => `Stopped part way: ${label}`),
     ],

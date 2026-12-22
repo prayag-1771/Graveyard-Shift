@@ -14,8 +14,9 @@ import { rescoreUnitJob } from "../src/jobs/rescoreUnit.ts";
 import { createNightLog } from "../src/log.ts";
 import { decideScan, runNight, type Handlers, type NightContext } from "../src/night.ts";
 import { enqueueKillMutant, mutantOf, openQueue } from "../src/queue.ts";
-import { sourceHash, testsHash } from "../src/state/hashes.ts";
+import { unitHashes } from "../src/state/hashes.ts";
 import { ledgerPath, openLedger, type UnitScan } from "../src/state/ledger.ts";
+import { git } from "../src/tools/git.ts";
 import { mutantKey } from "../src/tools/stryker.ts";
 import { goodTest, makeTarget, mutant, triageModel, unit } from "./fixtures/kill-project.ts";
 import { makeProject, projectConfig } from "./fixtures/night-project.ts";
@@ -34,11 +35,11 @@ const scan = (key: string, source: string, tests: string): UnitScan => ({
   testsHash: tests,
   night: "n",
   mutants: 1,
-  survivors: 1,
+  survivors: [],
   score,
 });
 
-test("the hashes cover the source, and the tests with the graveyard file in path order", (t) => {
+test("the hashes cover the source, and the tests with the graveyard file in path order", async (t) => {
   const dir = project(t, ["a"]);
   const tested = { name: "a", source: "a.js", tests: ["test/z.test.js", "test/b.test.js"] };
   mkdirSync(path.join(dir, "test"));
@@ -47,10 +48,15 @@ test("the hashes cover the source, and the tests with the graveyard file in path
   }
   const sha = (text: string) => createHash("sha256").update(text).digest("hex");
   const template = "{testDir}/{name}.graveyard.test.js";
-  assert.equal(sourceHash(dir, tested), sha("source"));
-  assert.equal(testsHash(dir, tested, template), sha("BZ"));
+  assert.deepEqual(await unitHashes(dir, tested, template), { sourceHash: sha("source"), testsHash: sha("BZ") });
   writeFileSync(path.join(dir, "test", "a.graveyard.test.js"), "G");
-  assert.equal(testsHash(dir, tested, template), sha("GBZ"));
+  assert.equal((await unitHashes(dir, tested, template)).testsHash, sha("GBZ"));
+
+  // At a commit, what the working tree holds since does not count.
+  await commitBase(dir, "base");
+  writeFileSync(path.join(dir, "a.js"), "changed");
+  rmSync(path.join(dir, "test", "a.graveyard.test.js"));
+  assert.deepEqual(await unitHashes(dir, tested, template, "HEAD"), { sourceHash: sha("source"), testsHash: sha("GBZ") });
 });
 
 test("a scan is full, without equivalents, or only retries", () => {
@@ -59,6 +65,8 @@ test("a scan is full, without equivalents, or only retries", () => {
   assert.equal(decideScan(previous, { sourceHash: "new", testsHash: "new" }).scan, "full");
   assert.equal(decideScan(previous, { sourceHash: "s", testsHash: "new" }).scan, "rescan");
   assert.equal(decideScan(previous, { sourceHash: "s", testsHash: "t" }).scan, "retry");
+  // An entry of the older version only counted its survivors.
+  assert.equal(decideScan({ ...previous, survivors: 3 }, { sourceHash: "s", testsHash: "t" }).scan, "full");
 });
 
 test("a torn line is skipped and reported, and later entries stay readable", (t) => {
@@ -73,6 +81,8 @@ test("a torn line is skipped and reported, and later entries stay readable", (t)
   assert.equal(second.unit("a.js")?.sourceHash, "new");
   assert.equal(second.unit("b.js"), undefined);
   assert.deepEqual(warnings, ["skipped unreadable line 3 of the ledger"]);
+  second.append({ ...scan("old.js", "s", "t"), survivors: 2 });
+  assert.equal(openLedger(file).unit("old.js")?.survivors, 2);
   second.append(scan("c.js", "s", "t"));
   assert.equal(openLedger(file).unit("c.js")?.sourceHash, "s");
   assert.equal(openLedger(file).unit("a.js")?.sourceHash, "new");
@@ -143,14 +153,29 @@ test("attempts 1 to 3 go up the ladder, and the writer and cost are recorded", a
   assert.ok(existsSync(path.join(dir, "work", "tirion-saw.json")));
 });
 
-test("a second night on an unchanged repo scans nothing; changes and old dead mutants are picked up", async (t) => {
+/** Commits everything in `repo` and moves the fork's base branch there, as a merge would. */
+async function commitBase(repo: string, message: string): Promise<void> {
+  if (!existsSync(path.join(repo, ".git"))) {
+    await git(repo, ["init", "--quiet", "--initial-branch=main"]);
+    await git(repo, ["config", "user.name", "Night Crew"]);
+    await git(repo, ["config", "user.email", "crew@example.invalid"]);
+    await git(repo, ["config", "core.autocrlf", "false"]);
+  }
+  await git(repo, ["add", "-A"]);
+  await git(repo, ["commit", "--quiet", "--allow-empty", "-m", message]);
+  await git(repo, ["update-ref", "refs/remotes/origin/dev", "HEAD"]);
+}
+
+/** A project with three surviving mutants, on lines 1 to 3, and fake kill jobs. */
+async function incremental(t: TestContext) {
   const dir = project(t, ["a"]);
   const targetDir = path.join(dir, "work", "target");
   mkdirSync(path.join(targetDir, "src"), { recursive: true });
   mkdirSync(path.join(targetDir, "test"));
   writeFileSync(path.join(targetDir, "src", "a.js"), "source\n");
   writeFileSync(path.join(targetDir, "test", "a.test.js"), "test\n");
-  // Three survivors, on lines 1 to 3; each run is noted in scans.txt.
+  await commitBase(targetDir, "first");
+  // Each Stryker run is noted in scans.txt.
   const survivors = [1, 2, 3].map((line) => ({
     id: String(line),
     mutatorName: "BooleanLiteral",
@@ -167,23 +192,22 @@ test("a second night on an unchanged repo scans nothing; changes and old dead mu
   );
   const scans = () => readFileSync(path.join(dir, "scans.txt"), "utf8").trim().split("\n").length;
 
-  let tried: number[] = [];
-  let killsDead = false;
+  const run = { tried: [] as number[], killsDead: false };
   const handlers: Handlers = {
     "mutate-unit": mutateUnitJob({ strykerBin }),
     "kill-mutant": async (item): Promise<JsonObject> => {
       const { line } = mutantOf(item).location.start;
-      tried.push(line);
+      run.tried.push(line);
       if (line === 1) return { verdict: "equivalent", reason: "same" };
-      if (line === 3 && !killsDead) throw new Error("survived again");
+      if (line === 3 && !run.killsDead) throw new Error("survived again");
       return { verdict: "killed", commit: `c${line}` };
     },
     "rescore-unit": rescoreUnitJob({ strykerBin }),
   };
   const started = Date.now();
   const oneAm = new Date(2026, 11, 1, 1, 0).getTime();
-  const night = async (name: string, day: number) => {
-    tried = [];
+  const night = async (name: string, day: number, options: { handlers?: Handlers; ledger?: string } = {}) => {
+    run.tried = [];
     const from = oneAm + day * 24 * 60 * 60_000;
     await runNight({
       config: projectConfig(dir),
@@ -192,41 +216,111 @@ test("a second night on an unchanged repo scans nothing; changes and old dead mu
       prepare: async () => {},
       now: () => from + (Date.now() - started),
       retryMs: 1,
+      ...options,
     });
     return readFileSync(path.join(dir, "runs", name, "night-shift.log"), "utf8");
   };
-  const ledger = () => openLedger(ledgerPath(dir, "dayjs"));
+  const ledger = (name?: string) => openLedger(ledgerPath(dir, "dayjs", name));
+  /** The pull request with this mutant's test is merged: its trailer reaches the base branch. */
+  const merge = (line: number) => {
+    const entry = ledger().mutants().find((e) => e.mutant.location.start.line === line)!;
+    return commitBase(targetDir, `test: squashed\n\n* test(a): kill\n\nMutant-Id: ${entry.key}`);
+  };
+  return { dir, targetDir, handlers, run, scans, night, ledger, merge };
+}
+
+const retried = (unattempted: number, unmerged: number, dead: number) =>
+  new RegExp(
+    `a: no scan \\(nothing changed\\): re-enqueued ${unattempted} never attempted, ` +
+      `${unmerged} killed but not on the base branch, ${dead} dead\\n`,
+  );
+
+test("a second night on an unchanged repo scans nothing; only unsettled mutants are tried again", async (t) => {
+  const { dir, targetDir, run, scans, night, ledger, merge } = await incremental(t);
 
   assert.match(await night("n1", 0), /a: full scan \(no earlier scan\)/);
-  assert.deepEqual(tried, [1, 2, 3, 3, 3]);
-  assert.equal(ledger().unit("src/a.js")?.survivors, 3);
+  assert.deepEqual(run.tried, [1, 2, 3, 3, 3]);
+  const listed = ledger().unit("src/a.js")!.survivors;
+  assert.ok(Array.isArray(listed));
+  assert.deepEqual(listed.map((m) => [m.location.start.line, m.replacement, m.status]), [
+    [1, "false", "Survived"],
+    [2, "false", "Survived"],
+    [3, "false", "Survived"],
+  ]);
   const dead = ledger().mutants().find((entry) => entry.verdict === "dead")!;
   assert.deepEqual([dead.attempts, dead.reason, dead.costUsd, dead.night], [3, "survived again", 0, "n1"]);
   // The first scan and the rescore of the committed unit.
   assert.equal(scans(), 2);
 
-  assert.match(await night("n2", 1), /a: no scan \(nothing changed\)\n/);
-  assert.deepEqual(tried, []);
-  assert.equal(scans(), 2);
-
-  killsDead = true;
-  assert.match(await night("n3", 10), /a: no scan \(nothing changed\), retrying 1 dead mutant\(s\)/);
-  assert.deepEqual(tried, [3]);
-  assert.equal(ledger().mutant(dead.key)?.verdict, "killed");
-  // Only the rescore, against the baseline taken from the ledger.
+  // The kill of line 2 was never merged; the dead mutant is too recent.
+  assert.match(await night("n2", 1), retried(0, 1, 0));
+  assert.deepEqual(run.tried, [2]);
+  // The rescore of the retried kill, against the baseline taken from the ledger.
   assert.equal(scans(), 3);
-  assert.ok(JSON.parse(readFileSync(path.join(dir, "runs", "n3", "scores.json"), "utf8")).a.after);
+  assert.ok(JSON.parse(readFileSync(path.join(dir, "runs", "n2", "scores.json"), "utf8")).a.after);
 
+  await merge(2);
+  assert.match(await night("n3", 2), retried(0, 0, 0));
+  assert.deepEqual(run.tried, []);
+  assert.equal(scans(), 3);
+
+  run.killsDead = true;
+  assert.match(await night("n4", 10), retried(0, 0, 1));
+  assert.deepEqual(run.tried, [3]);
+  assert.equal(ledger().mutant(dead.key)?.verdict, "killed");
+  await merge(3);
+
+  // Uncommitted edits are not on the base branch, so they change nothing.
   writeFileSync(path.join(targetDir, "test", "a.test.js"), "another test\n");
-  assert.match(await night("n4", 11), /a: scan without known-equivalent mutants \(the tests changed\)/);
-  assert.deepEqual(tried, [2, 3]);
+  assert.match(await night("n5", 11), retried(0, 0, 0));
+  await commitBase(targetDir, "edit the tests");
+  assert.match(await night("n6", 11), /a: scan without known-equivalent mutants \(the tests changed\)/);
+  assert.deepEqual(run.tried, [2, 3]);
 
   writeFileSync(path.join(targetDir, "src", "a.js"), "changed\n");
-  assert.match(await night("n5", 12), /a: full scan \(the source changed\)/);
-  assert.deepEqual(tried, [1, 2, 3]);
+  await commitBase(targetDir, "edit the source");
+  assert.match(await night("n7", 12), /a: full scan \(the source changed\)/);
+  assert.deepEqual(run.tried, [1, 2, 3]);
 
   // A night run again under the same name keeps its decisions, whatever changed meanwhile.
   writeFileSync(path.join(targetDir, "src", "a.js"), "changed again\n");
-  await night("n5", 12);
-  assert.deepEqual(tried, []);
+  await commitBase(targetDir, "edit again");
+  await night("n7", 12);
+  assert.deepEqual(run.tried, []);
+});
+
+test("survivors a night never attempted are tried by the next one, without a scan", async (t) => {
+  const { handlers, run, scans, night } = await incremental(t);
+  await night("cut", 0, { handlers: { "mutate-unit": handlers["mutate-unit"]! } });
+  run.killsDead = true;
+  assert.match(await night("next", 1), retried(3, 0, 0));
+  assert.deepEqual(run.tried, [1, 2, 3]);
+  // The first scan and the rescore.
+  assert.equal(scans(), 2);
+});
+
+test("an old entry that only counted its survivors brings a full scan", async (t) => {
+  const { run, night, ledger } = await incremental(t);
+  run.killsDead = true;
+  await night("n1", 0);
+  const entry = ledger().unit("src/a.js")!;
+  ledger().append({ ...entry, survivors: 3 });
+  assert.match(await night("n2", 1), /a: full scan \(the last scan has no survivor list\)/);
+  assert.deepEqual(run.tried, [1, 2, 3]);
+});
+
+test("a named ledger starts from nothing and leaves the real one untouched", async (t) => {
+  const { dir, run, night, ledger } = await incremental(t);
+  run.killsDead = true;
+  await night("n1", 0);
+  const real = readFileSync(ledgerPath(dir, "dayjs"), "utf8");
+  assert.match(await night("trial", 1, { ledger: "trial.1" }), /a: full scan \(no earlier scan\)/);
+  assert.equal(readFileSync(ledgerPath(dir, "dayjs"), "utf8"), real);
+  assert.equal(ledger("trial.1").mutants().length, 3);
+  assert.equal(path.basename(ledgerPath(dir, "dayjs", "trial.1")), "trial.1.jsonl");
+
+  for (const name of ["", ".hidden", "..", "a/b", "a\\b", "x".repeat(65)]) {
+    await assert.rejects(night("bad", 2, { ledger: name }), /--ledger may hold/, name);
+  }
+  assert.equal(existsSync(path.join(dir, "runs", "bad")), false);
 });

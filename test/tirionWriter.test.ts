@@ -3,11 +3,13 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { RateLimitError } from "../src/agents/rateLimit.ts";
-import { findTirion, tirionEnv, tirionWriter, type TirionOptions } from "../src/agents/tirionWriter.ts";
+import { readWriterRecord } from "../src/agents/ladder.ts";
+import { findTirion, tirionCost, tirionEnv, tirionWriter, type TirionOptions } from "../src/agents/tirionWriter.ts";
 import { killMutantJob } from "../src/jobs/killMutant.ts";
 import { createNightLog } from "../src/log.ts";
 import type { NightContext } from "../src/night.ts";
 import { enqueueKillMutant, openQueue } from "../src/queue.ts";
+import { mutantKey } from "../src/tools/stryker.ts";
 import { graveyardFile, makeTarget, mutant, triageModel, unit } from "./fixtures/kill-project.ts";
 import { projectConfig } from "./fixtures/night-project.ts";
 
@@ -64,6 +66,22 @@ test("tirion gets the spec's arguments, the task on stdin and only the listed va
   if (process.env.NODE_V8_COVERAGE !== undefined) added.push("NODE_V8_COVERAGE");
   assert.deepEqual(extra.filter((name) => !added.includes(name)), []);
   assert.doesNotMatch(JSON.stringify(seen.env), /sonar-secret|gemini-secret|leaked/);
+});
+
+test("a run's cost is read from its usage, and missing fields are 0", async (t) => {
+  const none = { estimatedUsd: 0, coveredUsd: 0 };
+  for (const usage of [undefined, null, {}, { turn: null }, { turn: { estimated_usd_micros: null } }, "x"]) {
+    assert.deepEqual(tirionCost(usage), none);
+  }
+  assert.deepEqual(tirionCost({ turn: { estimated_usd_micros: 1_500_000 } }), { estimatedUsd: 1.5, coveredUsd: 0 });
+
+  const { request } = await setup(t);
+  const config = { env: { ...process.env } };
+  const costs: unknown[] = [];
+  const onCost = (cost: unknown) => costs.push(cost);
+  await tirionWriter(request, config, { ...standIn("costly"), onCost });
+  await assert.rejects(tirionWriter(request, config, { ...standIn("crash"), onCost }), /something broke/);
+  assert.deepEqual(costs, [{ estimatedUsd: 0.25, coveredUsd: 0.2 }, none]);
 });
 
 test("Vortex variables are passed only when set", () => {
@@ -131,6 +149,7 @@ test("the kill-mutant job uses the tirion writer and logs its session", async (t
   const queue = openQueue(nightDir);
   const config = projectConfig(dir);
   config.writer = "tirion";
+  const spent: number[] = [];
   const context: NightContext = {
     config,
     night: "2026-12-23",
@@ -138,14 +157,18 @@ test("the kill-mutant job uses the tirion writer and logs its session", async (t
     targetDir,
     queue,
     log: createNightLog(nightDir),
-    spend: () => {},
+    spend: (usd) => spent.push(usd),
     budgetUsd: 5,
   };
   enqueueKillMutant(queue, unit, mutant, "normal");
-  const job = killMutantJob({ triageModel: triageModel(), tirion: standIn("ok"), runMutant: async () => "Killed" });
+  const job = killMutantJob({ triageModel: triageModel(), tirion: standIn("costly"), runMutant: async () => "Killed" });
   const result = await job(queue.list()[0]!, context);
 
   assert.equal(result?.verdict, "killed");
+  // The whole estimate is the attempt's cost; only the uncovered part counts against the budget.
+  assert.equal(result?.costUsd, 0.25);
+  assert.equal(readWriterRecord(nightDir, mutantKey(mutant)).coveredUsd, 0.2);
+  assert.deepEqual(spent.map((usd) => usd.toFixed(2)), ["0.05"]);
   assert.ok(existsSync(path.join(targetDir, graveyardFile)));
   assert.match(readFileSync(path.join(nightDir, "night-shift.log"), "utf8"), /tirion session sess-1 for math/);
 });

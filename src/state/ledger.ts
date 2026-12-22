@@ -1,7 +1,7 @@
 // What earlier nights found out: an append-only JSONL file that outlives a night. SPEC.md section 16.
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { Rung } from "../config.ts";
+import { ConfigError, pathInside, type Rung } from "../config.ts";
 import type { Mutant, Score } from "../tools/stryker.ts";
 
 export interface UnitScan {
@@ -12,7 +12,8 @@ export interface UnitScan {
   testsHash: string;
   night: string;
   mutants: number;
-  survivors: number;
+  /** The surviving and NoCoverage mutants. A number in entries of an older version: no list. */
+  survivors: Mutant[] | number;
   score: Score;
 }
 
@@ -44,15 +45,37 @@ export interface Ledger {
   append(entry: LedgerEntry): void;
 }
 
-export const ledgerPath = (rootDir: string, targetName: string) =>
-  path.join(rootDir, "state", targetName, "ledger.jsonl");
+/** What --ledger may name: no separators and no leading dot. */
+export const LEDGER_NAME = /^(?!\.)[A-Za-z0-9._-]{1,64}$/;
+export const LEDGER_NAME_RULE = '--ledger may hold 1 to 64 letters, digits, ".", "_" and "-", without a leading dot';
+
+/** state/<target name>/<name>.jsonl, which must stay inside the state directory. */
+export function ledgerPath(rootDir: string, targetName: string, name?: string): string {
+  if (name !== undefined && !LEDGER_NAME.test(name)) throw new ConfigError(LEDGER_NAME_RULE);
+  const stateDir = path.join(rootDir, "state");
+  const file = path.join(stateDir, targetName, `${name ?? "ledger"}.jsonl`);
+  const relative = path.relative(stateDir, file);
+  if (relative.startsWith("..") || path.isAbsolute(relative)) {
+    throw new ConfigError("--ledger: resolves outside the state directory");
+  }
+  if (name !== undefined) {
+    // Nor may a link lead elsewhere, also before the file exists.
+    pathInside(rootDir, "state", "--ledger");
+    pathInside(stateDir, targetName, "--ledger");
+    pathInside(stateDir, relative, "--ledger");
+  }
+  return file;
+}
 
 function parseEntry(line: string): LedgerEntry | undefined {
   try {
     const entry = JSON.parse(line) as LedgerEntry;
     if (typeof entry?.key !== "string") return undefined;
     if (entry.type === "unit-scan") {
-      return typeof entry.sourceHash === "string" && typeof entry.testsHash === "string" ? entry : undefined;
+      const listed = Array.isArray(entry.survivors)
+        ? entry.survivors.every((m) => typeof m?.file === "string" && typeof m.location?.start?.line === "number")
+        : typeof entry.survivors === "number";
+      return typeof entry.sourceHash === "string" && typeof entry.testsHash === "string" && listed ? entry : undefined;
     }
     return entry.type === "mutant" && typeof entry.mutant?.file === "string" ? entry : undefined;
   } catch {

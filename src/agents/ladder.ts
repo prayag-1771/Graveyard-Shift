@@ -24,6 +24,8 @@ export function pickWriter(config: LadderConfig, attempt: number): Rung {
 export interface WriterRecord {
   writer?: Rung;
   costUsd: number;
+  /** The part of costUsd that a subscription covered, so it is not counted against the budget. */
+  coveredUsd?: number;
 }
 
 const recordFile = (nightDir: string, key: string) =>
@@ -34,11 +36,19 @@ export function readWriterRecord(nightDir: string, key: string): WriterRecord {
   return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as WriterRecord) : { costUsd: 0 };
 }
 
-export function updateWriterRecord(nightDir: string, key: string, change: { writer?: Rung; addUsd?: number }): void {
-  const { writer, costUsd } = readWriterRecord(nightDir, key);
+export function updateWriterRecord(
+  nightDir: string,
+  key: string,
+  change: { writer?: Rung; addUsd?: number; addCoveredUsd?: number },
+): void {
+  const { writer, costUsd, coveredUsd = 0 } = readWriterRecord(nightDir, key);
   const file = recordFile(nightDir, key);
   mkdirSync(path.dirname(file), { recursive: true });
-  const record: WriterRecord = { writer: change.writer ?? writer, costUsd: costUsd + (change.addUsd ?? 0) };
+  const record: WriterRecord = {
+    writer: change.writer ?? writer,
+    costUsd: costUsd + (change.addUsd ?? 0),
+    coveredUsd: coveredUsd + (change.addCoveredUsd ?? 0),
+  };
   writeFileSync(`${file}.tmp`, `${JSON.stringify(record)}\n`);
   renameSync(`${file}.tmp`, file);
 }
