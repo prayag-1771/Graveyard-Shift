@@ -35,11 +35,11 @@ test("a rate limit defers the job without using an attempt, and is logged once a
   const [item] = openQueue(nightDirs()).list({ kind: "kill-mutant" });
   assert.equal(item!.state, "done");
   assert.equal(item!.attempts, 0);
-  // Triage succeeded once and was not repeated by the deferrals that followed it.
-  assert.equal(triage.calls, 2);
+  // With no other model for triage it is skipped, not waited for, and not asked again.
+  assert.equal(triage.calls, 1);
   assert.equal(writer.calls, 4);
   const log = readFileSync(path.join(nightDirs(), "night-shift.log"), "utf8");
-  assert.equal(log.match(/triage-model rate-limited, retrying in 1 s/g)?.length, 1);
+  assert.match(log, /triage skipped for math ArithmeticOperator at L1: no model free/);
   assert.equal(log.match(/writer-model rate-limited, retrying in 1 s/g)?.length, 1);
   assert.doesNotMatch(log, /failed/);
 });

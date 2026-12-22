@@ -260,6 +260,40 @@ is not an attempt failure: the job is deferred (`defer`) by the delay the provid
 `<model> rate-limited, retrying in <n> s`. When a model is rate-limited for the rest of the day,
 the ladder (section 16) skips it.
 
+**Daily quotas and fallbacks.** A free-tier model can run out for the day within an hour: on the
+trial night `gemini-3.5-flash` answered 429 with quota `GenerateRequestsPerDayPerProjectPerModel-FreeTier`
+and a `retryDelay` of 44 139 s. So:
+
+- Every role in `models` (`triage`, `writer`, `writerStrong`, and later `prober` and `reviewer`)
+  is a model or a list of models, tried in order. A one-model string still works.
+- A model is **used up** when a 429 names a per-day quota (a `quotaId` containing `PerDay`) or gives
+  a `retryDelay` over one hour. It stays used up until now plus that delay (no delay given: one
+  hour). This is kept in `runs/<night>/quota.json` (`{ "<model>": <until, epoch ms> }`, written
+  atomically), so a restart remembers it, and logged once as
+  `<model> used up its daily quota until HH:MM; <role> now uses <next model>`.
+- A per-minute limit on one model does not hold a job while another model for the role is free: the
+  call moves to the next model that is neither used up nor limited. The job is deferred (as above)
+  only when every model for the role is limited, by the shortest remaining delay among them.
+- `triage` may list `tirion`: Tirion answers the triage question with `--mode ask --access workspace
+  --format result-json` and the same JSON schema, its cost recorded as in section 16. Tirion does
+  not count against a Gemini quota.
+- When no model for `triage` is free and `tirion` is not in its list, triage is skipped: the job goes
+  straight to the writer (triage saves work; it is not a gate), logged as
+  `triage skipped for <mutant>: no model free`. An `equivalent` verdict needs a triage answer, so
+  a mutant whose writer fails on every attempt without triage is `dead`, never `equivalent`.
+- A ladder rung whose Omega writer has no free model is skipped for that attempt, and the next rung
+  is used; the attempt is not counted for the skipped rung. If no rung can run, the job is deferred
+  until the earliest model is free again.
+- Tirion has an allowance of its own with its provider. When Tirion fails with `quota exhausted;
+  resets in <duration> (<time>)`, Tirion is used up until that time, recorded in `quota.json` under
+  the name `tirion` like any model: the ladder skips its rung and triage skips it in its list, until
+  then. No time given: one hour.
+- The report's "What I did" lists, per model, the calls made and when it was used up, if it was.
+
+The outage count (next paragraph) is reset only when a whole workflow step completes or an attempt fails for
+another reason, not by any single successful call, so the 10-deferral cap also holds when one call
+of a step keeps failing after others succeeded.
+
 **Provider outages.** An overloaded or briefly unreachable provider is not an attempt failure
 either: HTTP 500, 502, 503 or 504, status `UNAVAILABLE`, `INTERNAL` or `DEADLINE_EXCEEDED`, or a
 network error (`ECONNRESET`, `ECONNREFUSED`, `ETIMEDOUT`, `EAI_AGAIN`, `fetch failed`), or a stalled
@@ -302,8 +336,29 @@ spend is not counted, and the provider's own quota (above) is the real limit.
   Agents are named `scout`, `mutator`, `hunter` (the writer and verifier), `triage`, `sonar`,
   `report` and `system`. This file is committed after the night as the run log.
 - `runs/<night>/events.jsonl`: the same events as JSON with full detail.
-- `runs/<night>/trace.jsonl`: Omega trace events (`FileTraceSink`). With `FI_API_KEY` and
-  `FI_SECRET_KEY` set, Omega also sends traces to Future AGI.
+- `runs/<night>/trace.json`: Omega trace events from every Omega runtime of the night (triage,
+  writers, and later prober and reviewer), all in one file, written by Omega's `FileTraceSink` (a
+  JSON array, one event per line). It is committed with the log.
+
+**Tracing to Future AGI** (`src/tracing.ts`). One trace sink per night process, built once at
+startup and passed as `trace` to every `OmegaRuntime`, with `autoTracing: false`:
+
+- Always the file sink above.
+- When `FI_API_KEY` and `FI_SECRET_KEY` are in `.env` (or the environment), also Omega's
+  `FutureAgiTraceSink`, built with those keys passed to it directly: `projectName` from
+  `FI_PROJECT_NAME` (default `graveyard-shift`), `url` from `FI_BASE_URL` when set (through
+  Omega's `futureAgiTracesUrl`), and `captureContent` only when `tracing.captureContent` is true in
+  the config (default false: structure, timing, names, token counts and ids only, no prompts or
+  code). The two sinks are combined with Omega's `CompositeTraceSink`.
+- The keys are never written into `process.env`: Jest, Stryker and Tirion inherit it, and the
+  model-written tests run there. A test asserts that a child started by `src/tools/exec.ts` during
+  a traced night sees neither key.
+- Where Omega takes a session or run id for an agent run, it is `<night>:<mutant key>`, so one
+  mutant's calls group together in Future AGI.
+- The log says once, at startup, `tracing to Future AGI as project <name>` or
+  `tracing to runs/<night>/trace.json only (no Future AGI keys)`.
+- At wrap-up, after the report: `flush()` the Future AGI sink with a 20-second limit, then
+  `close()` it. A failed or slow flush is logged and never fails the night.
 
 ## 13. Morning report
 

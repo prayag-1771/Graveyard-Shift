@@ -18,6 +18,9 @@ When you are not sure, say killable.
 Reply with one JSON object and nothing else:
 {"verdict": "killable" | "equivalent", "reason": "<one sentence>", "hint": "<an input or behaviour that would tell them apart, or empty>"}`;
 
+/** The same question for Tirion, which takes its instructions with the task. */
+export const triageTask = (context: string) => `${INSTRUCTIONS}\n\n${context}`;
+
 export function triageAgent(model: string): OmegaAgent {
   return agent({ id: "triage", name: "Triage", instructions: INSTRUCTIONS, model, tools: [] });
 }

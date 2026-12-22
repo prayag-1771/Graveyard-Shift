@@ -47,10 +47,15 @@ export interface ModelPrice {
   outputPerMillionUsd: number;
 }
 
+/** A model, or models tried in order. "tirion" may stand for one in triage. */
+export type ModelChoice = string | string[];
+
+export const modelList = (choice: ModelChoice): string[] => (Array.isArray(choice) ? choice : [choice]);
+
 export interface ModelsConfig {
-  triage: string;
-  writer: string;
-  writerStrong?: string;
+  triage: ModelChoice;
+  writer: ModelChoice;
+  writerStrong?: ModelChoice;
   /** By "provider:model". Without a price a model's spend cannot be counted in USD. */
   prices?: Record<string, ModelPrice>;
 }
@@ -288,8 +293,16 @@ export function validateConfig(raw: unknown, source = "graveyard.config.json"): 
   const stryker = v.object(raw.stryker, "stryker");
   const models = v.object(raw.models, "models");
   const github = v.object(raw.github, "github");
-  const model = (name: "triage" | "writer" | "writerStrong") =>
-    v.matching(models[name], `models.${name}`, /^[\w-]+:\S+$/, 'a "provider:model" string');
+  const model = (name: "triage" | "writer" | "writerStrong"): ModelChoice => {
+    const one = (value: unknown, field: string) => {
+      if (value !== "tirion") return v.matching(value, field, /^[\w-]+:\S+$/, 'a "provider:model" string');
+      if (name !== "triage") v.errors.push(`${field}: "tirion" is allowed only in models.triage`);
+      return value;
+    };
+    const value = models[name];
+    if (!Array.isArray(value)) return one(value, `models.${name}`);
+    return v.array(value, `models.${name}`).map((entry, i) => one(entry, `models.${name}[${i}]`));
+  };
 
   const config: GraveyardConfig = {
     target: readTarget(v, raw.target),

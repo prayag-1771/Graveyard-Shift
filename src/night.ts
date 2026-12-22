@@ -55,6 +55,8 @@ export interface NightContext {
   signal?: AbortSignal;
   /** For the SonarQube and GitHub APIs. */
   fetch?: typeof fetch;
+  /** The night's clock; defaults to Date.now. */
+  now?: () => number;
   /** What earlier nights found out. */
   ledger?: Ledger;
 }
@@ -565,6 +567,7 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
     budgetUsd: options.budgetUsd ?? config.budgetUsd,
     signal,
     fetch: options.fetch,
+    now,
     ledger: openLedger(ledgerFile, (message) => log.log("system", message)),
   };
 

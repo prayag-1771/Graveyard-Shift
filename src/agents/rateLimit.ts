@@ -7,8 +7,8 @@ export class DeferredError extends Error {
   readonly model: string;
   readonly retryInMs: number;
 
-  constructor(model: string, state: string, retryInMs: number) {
-    super(`${model} ${state}, retrying in ${Math.ceil(retryInMs / 1000)} s`);
+  constructor(model: string, state: string, retryInMs: number, options?: ErrorOptions) {
+    super(`${model} ${state}, retrying in ${Math.ceil(retryInMs / 1000)} s`, options);
     this.model = model;
     this.retryInMs = retryInMs;
   }
@@ -17,15 +17,15 @@ export class DeferredError extends Error {
 export class RateLimitError extends DeferredError {
   override name = "RateLimitError";
 
-  constructor(model: string, retryInMs: number) {
-    super(model, "rate-limited", retryInMs);
+  constructor(model: string, retryInMs: number, options?: ErrorOptions) {
+    super(model, "rate-limited", retryInMs, options);
   }
 }
 
 const RATE_LIMIT_TEXT = /RESOURCE_EXHAUSTED|\bHTTP[ /]?429\b|\b429 Too Many Requests\b|\brate[ _-]?limit/i;
 
 /** The provider's "retryDelay": "34s", as it appears in an error body, escaped or not. */
-const RETRY_DELAY = /retryDelay[\\"']*\s*[:=]\s*[\\"']*(\d+(?:\.\d+)?)s/;
+export const RETRY_DELAY = /retryDelay[\\"']*\s*[:=]\s*[\\"']*(\d+(?:\.\d+)?)s/;
 
 const clamp = (ms: number) => Math.min(Math.max(ms, 0), MAX_DELAY_MS);
 

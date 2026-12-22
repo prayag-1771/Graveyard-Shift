@@ -104,10 +104,38 @@ export function tirionCost(usage: unknown): TirionCost {
   };
 }
 
-export async function tirionWriter(
-  request: WriteRequest,
-  config: { env: Env; tirion?: TirionConfig },
-  options: TirionOptions & { onSession?: (sessionId: string) => void; onCost?: (cost: TirionCost) => void } = {},
+export type TirionRunOptions = TirionOptions & {
+  onSession?: (sessionId: string) => void;
+  onCost?: (cost: TirionCost) => void;
+};
+
+type TirionSettings = { env: Env; tirion?: TirionConfig };
+
+const WRITER_ARGS = [
+  ...["--mode", "build", "--access", "workspace"],
+  ...["--prompt-permission-mode", "auto-approve-ask", "--format", "result-json"],
+  ...["--timeout", "540", "--max-model-requests", "25"],
+];
+/** Ask mode reads and answers; it changes nothing. */
+const TRIAGE_ARGS = ["--mode", "ask", "--access", "workspace", "--format", "result-json"];
+
+export function tirionWriter(request: WriteRequest, config: TirionSettings, options: TirionRunOptions = {}): Promise<TirionRun> {
+  return runTirion(request, WRITER_ARGS, config, options);
+}
+
+export function tirionTriage(
+  request: { task: string; targetDir: string },
+  config: TirionSettings,
+  options: TirionRunOptions = {},
+): Promise<TirionRun> {
+  return runTirion(request, TRIAGE_ARGS, config, options);
+}
+
+async function runTirion(
+  request: { task: string; targetDir: string },
+  modeArgs: string[],
+  config: TirionSettings,
+  options: TirionRunOptions,
 ): Promise<TirionRun> {
   const command = options.command ?? findTirion(config.env);
   if (command === undefined) throw new Error("Cannot find tirion on PATH or in %LOCALAPPDATA%\\Programs\\tirion");
@@ -115,9 +143,8 @@ export async function tirionWriter(
     command,
     args: [
       ...(options.commandArgs ?? []),
-      ...["--cd", request.targetDir, "--prompt", "-", "--mode", "build", "--access", "workspace"],
-      ...["--prompt-permission-mode", "auto-approve-ask", "--format", "result-json"],
-      ...["--timeout", "540", "--max-model-requests", "25"],
+      ...["--cd", request.targetDir, "--prompt", "-"],
+      ...modeArgs,
     ],
     env: tirionEnv(config.env, config.tirion),
     timeoutMs: options.timeoutMs ?? TIMEOUT_MS,
@@ -147,7 +174,8 @@ export async function tirionWriter(
   }
   const reported = `${error}\n${stderr}`;
   const delay = delayFromText(reported);
-  if (delay !== undefined) throw new RateLimitError("tirion", delay);
+  // The cause keeps the provider's words, which say whether a daily quota ran out.
+  if (delay !== undefined) throw new RateLimitError("tirion", delay, { cause: new Error(reported) });
   if (run.exitCode === EXIT_CONNECTION_LOST || outageInText(reported)) throw new OutageError("tirion");
   if (run.timedOut) throw new Error(`tirion timed out after ${Math.ceil(run.timeoutMs / 1000)} s`);
   throw new Error(`tirion failed (exit ${run.exitCode}, ${status ?? "no result"}): ${error || stderr}`);

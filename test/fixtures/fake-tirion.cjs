@@ -22,6 +22,14 @@ process.stdin.on("end", () => {
     process.stdout.write(result("failed", { error: 'HTTP 429 RESOURCE_EXHAUSTED {"retryDelay": "7s"}' }));
     process.exit(1);
   }
+  // Triage runs in ask mode and only answers.
+  if (args[args.indexOf("--mode") + 1] === "ask" && (mode === "ok" || mode === "equivalent")) {
+    const verdict = mode === "equivalent" ? "equivalent" : "killable";
+    const final_text = JSON.stringify({ verdict, reason: `tirion says ${verdict}`, hint: "ask tirion" });
+    const turn = { estimated_usd_micros: 250000, subscription_covered_usd_micros: 200000 };
+    process.stdout.write(result("completed", { final_text, usage: { turn } }));
+    return;
+  }
   if (mode === "overloaded") {
     process.stdout.write(result("failed", { error: "503 UNAVAILABLE: This model is currently experiencing high demand" }));
     process.exit(1);

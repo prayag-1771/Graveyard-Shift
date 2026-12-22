@@ -128,7 +128,7 @@ test("the 10th deferral in a row is a failed attempt, and the count starts over"
   assert.equal(count(), 0);
 });
 
-test("the count survives reopening the queue, and a success or a failure resets it", async (t) => {
+test("the count survives reopening the queue; only a completed step or a failure resets it", async (t) => {
   const { nightDir, context, attempt, count } = await setup(t);
   const replies: ("busy" | "write" | "broken")[] = ["busy", "busy", "write", "busy", "broken"];
   const writer = functionModel({
@@ -148,12 +148,23 @@ test("the count survives reopening the queue, and a success or a failure resets 
   assert.equal(delayOf(await attempt(options)), 60);
   assert.equal(count(), 2);
 
-  // One call succeeds, the next finds the provider busy again.
-  assert.equal(delayOf(await attempt(options)), 30);
-  assert.equal(count(), 1);
+  // One call succeeds, the next finds the provider busy again: the step did not complete.
+  assert.equal(delayOf(await attempt(options)), 120);
+  assert.equal(count(), 3);
 
   assert.match((await attempt(options))!.message, /model down/);
   assert.equal(count(), 0);
+});
+
+test("a completed step ends a run of outages", async (t) => {
+  const { attempt, count } = await setup(t);
+  const triage = scriptedModel({ id: "triage-model", turns: [busy(), triageReply("killable")] });
+  const writer = scriptedModel({ id: "writer-model", turns: [busy()] });
+  const options = { triageModel: triage, writerModel: writer };
+  assert.equal(delayOf(await attempt(options)), 30);
+  // Triage completes, so the writer's outage is the first again.
+  assert.equal(delayOf(await attempt(options)), 30);
+  assert.equal(count(), 1);
 });
 
 test("a 503 in the night defers the job without using an attempt and is logged once", async (t) => {

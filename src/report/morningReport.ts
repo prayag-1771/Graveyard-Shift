@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from
 import path from "node:path";
 import type { WorkQueueItem } from "@future-agi/omega-core/harness-os-process-queue";
 import { readWriterRecord } from "../agents/ladder.ts";
+import { readModelUse } from "../agents/quota.ts";
 import { secretValues, type LoadedConfig } from "../config.ts";
 import { graveyardPath, keyHash, STEPS } from "../jobs/killMutant.ts";
 import type { Scores } from "../jobs/mutateUnit.ts";
@@ -136,6 +137,15 @@ function coveredLines(nightDir: string, kills: readonly WorkQueueItem[]): string
   return covered > 0 ? [`Tirion (estimate, covered by subscription): $${covered.toFixed(2)}`] : [];
 }
 
+function modelLines(nightDir: string): string[] {
+  return [...readModelUse(nightDir)].map(([model, { calls, usedUp }]) => {
+    const out = usedUp
+      ? `, used up its daily quota at ${formatTime(new Date(usedUp.at))} until ${formatTime(new Date(usedUp.until))}`
+      : "";
+    return `Model ${model}: ${calls} call(s)${out}`;
+  });
+}
+
 function blocks(nightDir: string, config: LoadedConfig): Block[] {
   const night = path.basename(nightDir);
   const items = readItems(nightDir);
@@ -210,6 +220,7 @@ function blocks(nightDir: string, config: LoadedConfig): Block[] {
         "(counted against the budget: models with a price, and Tirion's estimate beyond its subscription)",
       ...coveredLines(nightDir, kills),
       ...writerLines(nightDir, kills),
+      ...modelLines(nightDir),
       ...unfinished(nightDir, items).map((label) => `Stopped part way: ${label}`),
     ],
   });

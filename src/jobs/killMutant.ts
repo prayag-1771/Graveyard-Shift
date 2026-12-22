@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import {
-  agentStep,
   AgentWorkflowRunner,
   defineWorkflow,
   inputStep,
@@ -16,14 +15,15 @@ import {
   type ModelProvider,
   type ToolDefinition,
 } from "@future-agi/omega-core";
-import { pickWriter, readWriterRecord, updateWriterRecord } from "../agents/ladder.ts";
-import { createModel, metered, registryOf, spendPolicy } from "../agents/models.ts";
+import { ladderOf, readWriterRecord, updateWriterRecord } from "../agents/ladder.ts";
+import { createModel, fallbackModel, metered, registryOf, spendPolicy, type Refusal } from "../agents/models.ts";
+import { ModelQuota, usedUpForMs } from "../agents/quota.ts";
 import { omegaWriter, type WriteRequest } from "../agents/omegaWriter.ts";
 import { clearOutages, OUTAGE_LIMIT, OutageError, outageDelayMs, readOutages, writeOutages } from "../agents/outage.ts";
-import { DeferredError } from "../agents/rateLimit.ts";
-import { tirionWriter, type TirionOptions } from "../agents/tirionWriter.ts";
-import { parseTriage, triageAgent, type Triage } from "../agents/triage.ts";
-import type { UnitConfig } from "../config.ts";
+import { DeferredError, RateLimitError } from "../agents/rateLimit.ts";
+import { tirionTriage, tirionWriter, type TirionOptions, type TirionRunOptions } from "../agents/tirionWriter.ts";
+import { parseTriage, triageAgent, triageTask, type Triage } from "../agents/triage.ts";
+import { modelList, type Rung, type UnitConfig } from "../config.ts";
 import { moneySpent, readJson, writeJson, type JobHandler, type NightContext } from "../night.ts";
 import { jobLabel, mutantOf, unitOf } from "../queue.ts";
 import { graveyardPath } from "../state/hashes.ts";
@@ -43,6 +43,8 @@ export interface KillMutantOptions {
   triageModel?: ModelProvider;
   writerModel?: ModelProvider;
   writerStrongModel?: ModelProvider;
+  /** Builds the provider of a model named in the config. */
+  createModel?: (name: string) => ModelProvider;
   /** How to run the tirion writer. */
   tirion?: TirionOptions;
   /** The single-mutant Stryker run. */
@@ -147,6 +149,8 @@ function step(id: string, run: (args: JsonObject) => Promise<object | string>) {
 export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
   const runMutant = options.runMutant ?? runSingleMutant;
   const unpriced = new Set<string>();
+  // Read once per night, then kept: per-minute limits last from one job to the next.
+  let cached: ModelQuota | undefined;
 
   return async (item, context: NightContext): Promise<JsonObject> => {
     const { config, targetDir, nightDir, log, signal } = context;
@@ -179,35 +183,109 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       return { verdict: "killed", commit: committed, bug, testName: testName ?? prefix, ...(writer && { writer }) };
     }
 
-    // Set when the last model call was refused for its rate or found its provider unavailable.
+    if (cached?.nightDir !== nightDir) cached = new ModelQuota(nightDir, log, context.now);
+    const quota = cached;
+    const free = (name: string) => quota.isFree(name);
+
+    // Set when a step could not finish for a reason that puts the job back on the queue.
     let deferral: DeferredError | undefined;
     const spend = (usd: number) => {
       context.spend(usd);
       updateWriterRecord(nightDir, key, { addUsd: usd });
     };
-    const model = (role: "triage" | "writer" | "writerStrong") => {
+    type Role = "triage" | "writer" | "writerStrong";
+    const namesFor = (role: Role) => {
       const given = options[`${role}Model`];
-      const provider = given ?? createModel(config.models[role]!, config.env);
+      return given ? [given.id] : modelList(config.models[role]!);
+    };
+    const providerFor = (role: Role, name: string) => {
+      const provider = options[`${role}Model`] ?? options.createModel?.(name) ?? createModel(name, config.env);
       const price = config.models.prices?.[provider.id];
       if (!price && !unpriced.has(provider.id)) {
         unpriced.add(provider.id);
         log.log("system", `no price for ${provider.id} in models.prices: its spend is not counted, runs are capped by tokens`);
       }
-      return {
-        provider: metered(provider, price, spend, (reason, succeeded) => {
-          deferral = reason;
-          if (succeeded) clearOutages(nightDir, key);
-        }),
-        budget: () => spendPolicy(provider, price, context.budgetUsd - moneySpent(nightDir)),
-      };
+      return { name, model: metered(provider, price, spend) };
     };
-    const triage = model("triage");
+
+    /** Runs an agent on the role's models. Undefined when none of them was free for it. */
+    const onModels = async <T>(
+      role: Role,
+      names: string[],
+      use: (model: ModelProvider, budget: ReturnType<typeof spendPolicy>) => Promise<T>,
+    ): Promise<T | undefined> => {
+      let why = undefined as Refusal;
+      const entries = names.map((name) => providerFor(role, name));
+      const model = fallbackModel(entries, quota, role, (reason) => (why = reason));
+      const remaining = context.budgetUsd - moneySpent(nightDir);
+      try {
+        return await use(model, spendPolicy(model, config.models.prices?.[model.id], remaining));
+      } catch (error) {
+        if (why === "limited") return undefined;
+        deferral = why;
+        throw error;
+      }
+    };
+
+    const tirionOptions: TirionRunOptions = {
+      ...options.tirion,
+      onSession: (sessionId) => log.log("hunter", `tirion session ${sessionId} for ${label}`, { key, sessionId }),
+      onCost: ({ estimatedUsd, coveredUsd }) => {
+        const counted = Math.max(0, estimatedUsd - coveredUsd);
+        if (counted > 0) context.spend(counted);
+        const covered = Math.min(coveredUsd, estimatedUsd);
+        updateWriterRecord(nightDir, key, { addUsd: estimatedUsd, addCoveredUsd: covered });
+      },
+    };
+    /** As onModels, for Tirion, which is its own provider. */
+    const onTirion = async <T>(role: Role, roleModels: string[], use: () => Promise<T>): Promise<T | undefined> => {
+      quota.called("tirion");
+      try {
+        return await use();
+      } catch (error) {
+        if (error instanceof RateLimitError) {
+          quota.takeOut("tirion", error.retryInMs, usedUpForMs(error.cause), role, roleModels);
+          return undefined;
+        }
+        deferral = error instanceof DeferredError ? error : undefined;
+        throw error;
+      }
+    };
+
     const describe = () => mutantContext(targetDir, unit, mutant, graveyardFile, testCommand);
+
+    /** The first free model's answer. With none free it is skipped: it saves work, it is not a gate. */
+    const decide = async (): Promise<string> => {
+      const names = namesFor("triage");
+      for (const name of names.filter(free)) {
+        const question = JSON.stringify(describe());
+        const reply =
+          name === "tirion"
+            ? await onTirion("triage", names, async () => {
+                const request = { task: triageTask(question), targetDir };
+                return (await tirionTriage(request, config, tirionOptions)).finalText;
+              })
+            : await onModels("triage", [name], async (model, spendBudget) => {
+                // Spend is counted in generate(), so calls must not stream.
+                const runtime = new OmegaRuntime({ providers: registryOf(model), spendBudget, streaming: "off" });
+                return String((await runtime.run(triageAgent(model.id).spec, { input: question })).content);
+              });
+        if (reply !== undefined) return reply;
+      }
+      if (names.includes("tirion")) {
+        deferral = quota.deferral(names);
+        throw deferral;
+      }
+      log.log("triage", `triage skipped for ${label}: no model free`, { key });
+      return JSON.stringify({ verdict: "killable", reason: "no model free", hint: "" });
+    };
+
+    const roleOf = (rung: Rung): Role => (rung === "omega:writerStrong" ? "writerStrong" : "writer");
+    const rungModels = (rung: Rung) => (rung === "tirion" ? ["tirion"] : namesFor(roleOf(rung)));
 
     const write = async (args: JsonObject) => {
       const decision = parseTriage(String(args.content));
       if (decision.verdict === "equivalent") return { skipped: true, reason: decision.reason };
-      await resetFile(targetDir, graveyardFile);
       const request: WriteRequest = {
         task: writerTask(describe(), decision, failures()),
         targetDir,
@@ -215,32 +293,34 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
         testCommand,
       };
       const attempt = item.attempts + 1;
-      const rung = pickWriter(config, attempt);
-      updateWriterRecord(nightDir, key, { writer: rung });
-      log.log("hunter", `attempt ${attempt} for ${label}: writer ${rung}`, { key, writer: rung });
-      if (rung !== "tirion") {
-        const writer = model(rung === "omega:writer" ? "writer" : "writerStrong");
-        await omegaWriter(request, writer.provider, writer.budget());
-        return { skipped: false, reason: decision.reason };
+      const ladder = ladderOf(config);
+      const all = ladder.flatMap(rungModels);
+      // This attempt's rung, or the next one that has a free model. A skipped rung costs no attempt.
+      const start = Math.min(attempt, ladder.length) - 1;
+      for (const rung of [...ladder.slice(start), ...ladder.slice(0, start)]) {
+        const names = rungModels(rung);
+        if (!names.some(free)) {
+          log.log("hunter", `skipping writer ${rung} for ${label}: no model free`, { key, writer: rung });
+          continue;
+        }
+        await resetFile(targetDir, graveyardFile);
+        updateWriterRecord(nightDir, key, { writer: rung });
+        log.log("hunter", `attempt ${attempt} for ${label}: writer ${rung}`, { key, writer: rung });
+        const written =
+          rung === "tirion"
+            ? await onTirion("writer", all, async () => {
+                const run = await tirionWriter(request, config, tirionOptions);
+                log.log("hunter", `tirion ${run.status} for ${label}`, { key, finalText: run.finalText, usage: run.usage });
+                return true;
+              })
+            : await onModels(roleOf(rung), names, async (model, spendBudget) => {
+                await omegaWriter(request, model, spendBudget);
+                return true;
+              });
+        if (written) return { skipped: false, reason: decision.reason };
       }
-      try {
-        const run = await tirionWriter(request, config, {
-          ...options.tirion,
-          onSession: (sessionId) => log.log("hunter", `tirion session ${sessionId} for ${label}`, { key, sessionId }),
-          onCost: ({ estimatedUsd, coveredUsd }) => {
-            const counted = Math.max(0, estimatedUsd - coveredUsd);
-            if (counted > 0) context.spend(counted);
-            const covered = Math.min(coveredUsd, estimatedUsd);
-            updateWriterRecord(nightDir, key, { addUsd: estimatedUsd, addCoveredUsd: covered });
-          },
-        });
-        clearOutages(nightDir, key);
-        log.log("hunter", `tirion ${run.status} for ${label}`, { key, finalText: run.finalText, usage: run.usage });
-      } catch (error) {
-        deferral = error instanceof DeferredError ? error : undefined;
-        throw error;
-      }
-      return { skipped: false, reason: decision.reason };
+      deferral = quota.deferral(all);
+      throw deferral;
     };
 
     const verify = async (args: JsonObject): Promise<Verdict> => {
@@ -303,7 +383,6 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       return { ...verdict, commit: hashOfCommit };
     };
 
-    const triager = triageAgent(triage.provider.id);
     const definition = defineWorkflow({
       id: "kill-mutant",
       name: "Kill one mutant",
@@ -313,7 +392,7 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
         // Code no test runs cannot be equivalent in any way that matters: it needs a test.
         mutant.status === "NoCoverage"
           ? step("triage", async () => JSON.stringify({ verdict: "killable", reason: "no test covers it", hint: "" }))
-          : agentStep("triage", triager),
+          : step("triage", decide),
         step("write", write),
         step("verify", verify),
         step("commit", commit),
@@ -323,20 +402,15 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
     const tools = new ToolRegistry();
     for (const tool of definition.tools) tools.register(tool);
     const runner = new AgentWorkflowRunner({
-      runtime: new OmegaRuntime({
-        providers: registryOf(triage.provider),
-        tools,
-        spendBudget: triage.budget(),
-        // Spend is counted in generate(), so calls must not stream.
-        streaming: "off",
-      }),
-      agents: [triager.spec],
+      runtime: new OmegaRuntime({ tools }),
       // Every step is safe to run again after a kill, so no tool journal is kept.
       journal: false,
       onEvent: (event) => {
         // Only completed steps: a failed run's last checkpoint must not replace the one to resume from.
         if (event.kind === "workflow.checkpointed" && event.checkpoint?.phase === "after_superstep") {
           writeJson(checkpointFile, event.checkpoint);
+          // A whole step got through, so the outages before it were not in a row with later ones.
+          clearOutages(nightDir, key);
         }
       },
     });
@@ -362,7 +436,8 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
     let result: Verdict;
     try {
       const run = resumable
-        ? await runner.resume(definition.workflow, input, { checkpoint: resumable })
+        ? // A checkpoint from before triage became a plain step has the same steps.
+          await runner.resume(definition.workflow, input, { checkpoint: resumable, allowGraphChange: true })
         : await runner.run(definition.workflow, input);
       if (run.status !== "succeeded") {
         const error = run.steps.find((s) => s.error)?.error ?? run.statusReason ?? run.status;

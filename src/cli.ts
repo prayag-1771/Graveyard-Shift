@@ -4,7 +4,7 @@ import path from "node:path";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import { ladderOf } from "./agents/ladder.ts";
 import { findTirion } from "./agents/tirionWriter.ts";
-import { ConfigError, loadConfig, pathInside, selectUnits, type LoadedConfig } from "./config.ts";
+import { ConfigError, loadConfig, modelList, pathInside, selectUnits, type LoadedConfig } from "./config.ts";
 import { finishNight } from "./finish.ts";
 import { killMutantJob } from "./jobs/killMutant.ts";
 import { mutateUnitJob } from "./jobs/mutateUnit.ts";
@@ -114,7 +114,8 @@ function load(rootDir: string, values: Record<string, unknown>): { config: Loade
 async function night(rootDir: string, values: Record<string, unknown>, output: Output): Promise<void> {
   const { config, units } = load(rootDir, values);
   // Better to stop now than to use up every mutant's attempts on a missing program.
-  if (ladderOf(config).includes("tirion") && !findTirion(config.env)) {
+  const uses = [...ladderOf(config), ...modelList(config.models.triage)];
+  if (uses.includes("tirion") && !findTirion(config.env)) {
     throw new Error("cannot find tirion on PATH or in %LOCALAPPDATA%\\Programs\\tirion (or set writer to \"omega\")");
   }
   const stop = new AbortController();
