@@ -313,13 +313,19 @@
     }
   ],
   "writer": "tirion",
+  "ladder": [
+    "tirion",
+    "omega:writer",
+    "omega:writerStrong"
+  ],
   "tirion": {
     "providerProfile": "claude_code",
     "baseModel": "claude-sonnet-5-6"
   },
   "models": {
     "triage": "google:gemini-3.5-flash",
-    "writer": "google:gemini-3.8-flash"
+    "writer": "google:gemini-3.5-flash",
+    "writerStrong": "google:gemini-3.8-flash"
   },
   "budgetUsd": 5,
   "until": "08:30",

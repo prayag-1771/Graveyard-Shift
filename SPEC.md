@@ -243,7 +243,7 @@ The model Tirion uses comes from `config.tirion` (`{ "providerProfile": "claude_
 (section 22) has no shell environment, so the config is what makes it work there.
 
 **Omega writer** (`src/agents/omegaWriter.ts`): an Omega agent (`config.models.writer`, for
-example `google:gemini-3.5-pro`) with three tools, all limited to the target directory:
+example `google:gemini-3.5-flash`) with three tools, all limited to the target directory:
 `read_file(path)`, `write_graveyard_test(code)` (writes only the graveyard file), and
 `run_graveyard_test()` (runs only the graveyard file, returns pass/fail and output). `maxTurns`
 12, with `spendBudget` from config.
@@ -253,8 +253,8 @@ with no tools and structured JSON output.
 
 **Model choice and rate limits.** The hackathon key is on Gemini's free tier: Pro models have no free
 quota, and each model has its own requests-per-minute and per-day limits. So the roles are spread
-over models (triage `gemini-3.5-flash`, writer `gemini-3.8-flash`; later roles in sections 16 to 18
-take `gemini-3.5-flash-lite` and others), and a rate-limit answer (HTTP 429, `RESOURCE_EXHAUSTED`)
+over models (triage and writer `gemini-3.5-flash`, the ladder's strong writer `gemini-3.8-flash`; later
+roles in sections 17 and 18 take `gemini-3.5-flash-lite` and others), and a rate-limit answer (HTTP 429, `RESOURCE_EXHAUSTED`)
 is not an attempt failure: the job is deferred (`defer`) by the delay the provider gives
 (`retryDelay`, default 60 s, at most 15 min), logged once per model per minute as
 `<model> rate-limited, retrying in <n> s`. When a model is rate-limited for the rest of the day,
@@ -374,19 +374,36 @@ append-only, one JSON object per line, rebuilt into a map on load). It outlives 
 
 | type | key | fields |
 |---|---|---|
-| `unit-scan` | unit source path | `sourceHash`, `testsHash`, `night`, `mutants`, `survivors`, `score` |
-| `mutant` | mutant key (section 6) | `verdict`: `killed` / `equivalent` / `dead`, `night`, `commit` (if killed), `reason`, `writer`, `attempts`, `costUsd`, `witness` (if any) |
+| `unit-scan` | unit source path | `sourceHash`, `testsHash`, `night`, `mutants`, `survivors` (the list of surviving and `NoCoverage` mutants, each with everything a `kill-mutant` job needs), `score` |
+| `mutant` | mutant key (section 6) | `verdict`: `killed` / `equivalent` / `dead`, `night`, `commit` (if killed), `reason`, `writer`, `attempts`, `costUsd`, `witness` (if any), `mutant` |
 
 `sourceHash` is the sha256 of the unit source file; `testsHash` is the sha256 of its test files
-concatenated in sorted path order, graveyard file included.
+concatenated in sorted path order, graveyard file included. Both are taken on the base branch, as
+the night starts, before any of the night's commits.
+
+**A kill counts only once it is on the base branch.** A night's tests live on its night branch
+until its PR is merged. At the start of a night, read every `Mutant-Id:` trailer in the history of
+the base branch (one `git log <base> --format=%B`; merge, rebase and GitHub's default squash
+message all keep the trailers). A `killed` verdict whose key is not among them is treated as no
+verdict: its test was never merged, or not yet. This covers trial nights and PRs closed unmerged
+without any special case.
 
 **Incremental nights.** At the start of a night, for each unit:
 
 - No `unit-scan` entry, or `sourceHash` changed: full `mutate-unit` job, as in the core.
 - `sourceHash` same, `testsHash` changed (someone edited tests): `mutate-unit` job, but mutants the
   ledger says are `equivalent` are not re-enqueued.
-- Both same: no Stryker run. Re-enqueue only `dead` mutants from earlier nights whose last attempt
-  is older than `ledger.retryDeadAfterDays` (default 7), with a fresh attempt count.
+- Both same: no Stryker run. Re-enqueue, with a fresh attempt count, every mutant in the last
+  scan's `survivors` that has no verdict (never attempted, because an earlier night ran out of time
+  or budget), a `killed` verdict not on the base branch, or a `dead` verdict whose last attempt is
+  older than `ledger.retryDeadAfterDays` (default 7). `equivalent` mutants are not re-enqueued.
+
+The log says, per unit, which case applied and how many mutants were re-enqueued for each reason.
+
+**Separate ledgers.** `night --ledger <name>` reads and writes `state/<target name>/<name>.jsonl`
+instead of `ledger.jsonl`, so a trial can start from nothing and leave the real ledger untouched.
+`<name>` must match `^[A-Za-z0-9._-]{1,64}$` and must not start with a dot; anything else is
+refused before the night starts. `status` and `report` take the same option.
 
 A mutant key includes the line and column, so a mutant moved by an edit elsewhere in the file is a
 new key; that is accepted (the source hash changed, so the unit is rescanned anyway).
