@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { createNightLog, formatLine, formatTime } from "../src/log.ts";
+import { createNightLog, formatLine, formatTime, safeText } from "../src/log.ts";
 
 function tempRun(t: TestContext): string {
   const dir = mkdtempSync(path.join(tmpdir(), "graveyard-log-"));
@@ -37,6 +37,22 @@ test("each event appends one log line and one JSON line", (t) => {
     { time: at.toISOString(), agent: "hunter", message: "killed duration", detail: { line: 118 } },
     { time: at.toISOString(), agent: "report", message: "morning report written" },
   ]);
+});
+
+test("line breaks and terminal escapes are logged as one safe line", (t) => {
+  const dir = tempRun(t);
+  const at = new Date(2026, 11, 23, 2, 14);
+  const log = createNightLog(dir, { now: () => at, secrets: ["s3cret-token"] });
+  log.log("triage", "equivalent: ok\r\n02:15 system   forged\u001b[31m red\u009b\u2028\u202e\0end");
+
+  const safe = "equivalent: ok 02:15 system   forged [31m red    end";
+  assert.equal(read(dir, "night-shift.log"), `02:14 triage   ${safe}\n`);
+  assert.equal(JSON.parse(read(dir, "events.jsonl")).message, safe);
+  assert.equal(safeText("x".repeat(2000)), `${"x".repeat(1000)}...`);
+  assert.equal(safeText("abcdef", 3), "abc...");
+  // A secret that straddles the cap is removed before the text is cut.
+  log.log("system", `${"y".repeat(995)}s3cret-token`);
+  assert.doesNotMatch(read(dir, "night-shift.log"), /s3cre/);
 });
 
 test("secret values never reach either file", (t) => {

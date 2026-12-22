@@ -1,6 +1,7 @@
 // Loads graveyard.config.json and .env, and validates every field the spec uses.
-import { readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
+import { safeText } from "./log.ts";
 
 export interface TargetConfig {
   name: string;
@@ -264,7 +265,8 @@ export function selectUnits<T extends GraveyardConfig>(config: T, names: string[
   const valid = config.units.map((unit) => unit.name);
   const unknown = names.filter((name) => !valid.includes(name));
   if (unknown.length > 0) {
-    throw new ConfigError(`Unknown unit: ${unknown.join(", ")}. Valid names: ${valid.join(", ")}`);
+    const list = (items: string[]) => items.map((item) => safeText(item)).join(", ");
+    throw new ConfigError(`Unknown unit: ${list(unknown)}. Valid names: ${list(valid)}`);
   }
   return { ...config, units: config.units.filter((unit) => names.includes(unit.name)) };
 }
@@ -297,7 +299,8 @@ export function validateConfig(raw: unknown, source = "graveyard.config.json"): 
   if (models.prices !== undefined) config.models.prices = readPrices(v, models.prices);
 
   if (v.errors.length > 0) {
-    throw new ConfigError(`Invalid ${source}:\n  ${v.errors.join("\n  ")}`);
+    // Field names can come from the file itself, so each problem is held to its line.
+    throw new ConfigError(`Invalid ${source}:\n  ${v.errors.map((e) => safeText(e)).join("\n  ")}`);
   }
   return config;
 }
@@ -312,21 +315,60 @@ function readOptional(file: string): string | undefined {
   }
 }
 
+/**
+ * The real path of a command-line path, which must stay inside the repository both as written
+ * and after symlinks are followed. Undefined when nothing is there.
+ */
+export function pathInside(rootDir: string, value: string, option: string): string | undefined {
+  const root = path.resolve(rootDir);
+  const resolved = path.resolve(root, value);
+  const refuse = (why: string) => new ConfigError(`${option}: ${safeText(value)} ${why}`);
+  const relative = path.relative(root, resolved);
+  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    throw refuse("resolves outside the repository");
+  }
+  if (!lstatSync(resolved, { throwIfNoEntry: false })) return undefined;
+  if (!existsSync(resolved)) throw refuse("is a broken link");
+  // The native form also settles letter case and short names on Windows.
+  const real = realpathSync.native(resolved);
+  const realRoot = realpathSync.native(root);
+  if (real !== realRoot && !real.startsWith(path.join(realRoot, path.sep))) {
+    throw refuse("resolves outside the repository");
+  }
+  return real;
+}
+
+/** The file --config names: an existing .json file inside the repository. */
+function namedConfig(rootDir: string, value: string): string {
+  const isJson = (file: string) => file.toLowerCase().endsWith(".json");
+  if (!isJson(value)) throw new ConfigError(`--config: ${safeText(value)} is not a .json file`);
+  const file = pathInside(rootDir, value, "--config");
+  if (file === undefined) throw new ConfigError(`Config file not found: ${safeText(path.resolve(rootDir, value))}`);
+  if (!isJson(file) || !statSync(file).isFile()) {
+    throw new ConfigError(`--config: ${safeText(value)} is not a .json file`);
+  }
+  return file;
+}
+
 /** Paths inside the config resolve from rootDir, wherever the config file itself is. */
 export function loadConfig(options: { rootDir?: string; env?: Env; configPath?: string } = {}): LoadedConfig {
   const rootDir = path.resolve(options.rootDir ?? process.cwd());
-  const file = path.resolve(rootDir, options.configPath ?? "graveyard.config.json");
+  const file =
+    options.configPath === undefined
+      ? path.join(rootDir, "graveyard.config.json")
+      : namedConfig(rootDir, options.configPath);
   const text = readOptional(file);
-  if (text === undefined) throw new ConfigError(`Config file not found: ${file}`);
+  if (text === undefined) throw new ConfigError(`Config file not found: ${safeText(file)}`);
 
   let raw: unknown;
   try {
     raw = JSON.parse(text.replace(/^\uFEFF/, ""));
   } catch (error) {
-    throw new ConfigError(`${file} is not valid JSON: ${(error as Error).message}`);
+    // The parser quotes the file, line breaks and all.
+    throw new ConfigError(`${safeText(file)} is not valid JSON: ${safeText((error as Error).message)}`);
   }
 
   const dotEnv = parseEnv(readOptional(path.join(rootDir, ".env")) ?? "");
-  const source = options.configPath === undefined ? undefined : file;
+  const source = options.configPath === undefined ? undefined : safeText(file);
   return { ...validateConfig(raw, source), rootDir, env: { ...dotEnv, ...(options.env ?? process.env) } };
 }

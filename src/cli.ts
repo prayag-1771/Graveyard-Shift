@@ -3,10 +3,11 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import { findTirion } from "./agents/tirionWriter.ts";
-import { loadConfig, selectUnits, type LoadedConfig } from "./config.ts";
+import { ConfigError, loadConfig, pathInside, selectUnits, type LoadedConfig } from "./config.ts";
 import { finishNight } from "./finish.ts";
 import { killMutantJob } from "./jobs/killMutant.ts";
 import { mutateUnitJob } from "./jobs/mutateUnit.ts";
+import { safeText } from "./log.ts";
 import { rescoreUnitJob } from "./jobs/rescoreUnit.ts";
 import { listNights, moneySpent, rankUnits, readJson, runNight } from "./night.ts";
 import { countJobs, holderPid, jobLabel, openQueue, unitOf } from "./queue.ts";
@@ -53,10 +54,20 @@ export interface Output {
   err(text: string): void;
 }
 
+const MAX_LINE_CHARS = 5000;
+
+/** Text whose lines are meant as lines. Each value in it must be one-line already, or come from `block`. */
+function printLines(print: (line: string) => void, text: string): void {
+  for (const line of text.split("\n")) print(safeText(line, MAX_LINE_CHARS));
+}
+
 const consoleOutput: Output = {
-  out: (text) => console.log(text),
-  err: (text) => console.error(text),
+  out: (text) => printLines(console.log, text),
+  err: (text) => printLines(console.error, text),
 };
+
+/** One output line per entry, whatever the values in an entry hold. */
+const block = (lines: string[]) => lines.map((line) => safeText(line, MAX_LINE_CHARS)).join("\n");
 
 function checkValues(values: Record<string, unknown>): void {
   const { until, night, units, config } = values;
@@ -88,6 +99,8 @@ function load(rootDir: string, values: Record<string, unknown>): { config: Loade
   const config = loadConfig({ rootDir, configPath: values.config as string | undefined });
   const units = unitNames(values);
   if (units) selectUnits(config, units);
+  // The name is already limited to safe characters; runs/<name> could still be a link elsewhere.
+  if (values.night !== undefined) pathInside(rootDir, path.join("runs", values.night as string), "--night");
   return { config, units };
 }
 
@@ -145,7 +158,7 @@ function status(rootDir: string, values: Record<string, unknown>, output: Output
   queue.close?.();
   lines.push(`Current job: ${current.join(", ") || "none"}`);
   lines.push(`Money spent: $${moneySpent(nightDir).toFixed(2)} of $${config.budgetUsd.toFixed(2)}`);
-  output.out(lines.join("\n"));
+  output.out(block(lines));
 }
 
 /** Prints the ranking and what a night would do; writes nothing. */
@@ -172,7 +185,7 @@ async function plan(rootDir: string, values: Record<string, unknown>, output: Ou
       `with the ${config.writer} writer until 45 minutes before ${config.until} or $${config.budgetUsd} is spent.`,
     `Then: rescore, push to ${config.github.owner}/${config.github.repo}, open a draft PR and write the report.`,
   );
-  output.out(lines.join("\n"));
+  output.out(block(lines));
 }
 
 function report(rootDir: string, values: Record<string, unknown>, output: Output): void {
@@ -182,7 +195,7 @@ function report(rootDir: string, values: Record<string, unknown>, output: Output
   if (chosen === undefined) throw new Error("No night has run yet");
   if (!existsSync(path.join(runsDir, chosen))) throw new Error(`There is no night ${chosen} in ${runsDir}`);
   const files = writeMorningReport(path.join(runsDir, chosen), config);
-  output.out(`${files.markdown}\n${files.html}`);
+  output.out(block([files.markdown, files.html]));
 }
 
 async function fork(rootDir: string, values: Record<string, unknown>, output: Output): Promise<void> {
@@ -198,9 +211,11 @@ async function fork(rootDir: string, values: Record<string, unknown>, output: Ou
     return;
   }
   output.out(
-    `Wrote ${written.join(" and ")} to ${config.target.baseBranch}.\n` +
+    block([
+      `Wrote ${written.join(" and ")} to ${config.target.baseBranch}.`,
       "On GitHub, enable Actions on the fork and add the SONAR_TOKEN secret. " +
-      "In SonarQube Cloud, turn Automatic Analysis off for the project.",
+        "In SonarQube Cloud, turn Automatic Analysis off for the project.",
+    ]),
   );
 }
 
@@ -213,7 +228,7 @@ export async function run(argv: string[], output: Output = consoleOutput, rootDi
   }
   const options = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : undefined;
   if (options === undefined) {
-    output.err(`Unknown command: ${command}\n\n${HELP}`);
+    output.err(`Unknown command: ${safeText(command)}\n\n${HELP}`);
     return 2;
   }
   let values: Record<string, unknown>;
@@ -221,7 +236,8 @@ export async function run(argv: string[], output: Output = consoleOutput, rootDi
     values = parseArgs({ args: rest, options, allowPositionals: false }).values;
     checkValues(values);
   } catch (error) {
-    output.err(`${command}: ${(error as Error).message}`);
+    // The parser's message quotes the argument it rejects.
+    output.err(`${command}: ${safeText((error as Error).message)}`);
     return 2;
   }
   try {
@@ -231,7 +247,9 @@ export async function run(argv: string[], output: Output = consoleOutput, rootDi
     else if (command === "report") report(rootDir, values, output);
     else await fork(rootDir, values, output);
   } catch (error) {
-    output.err(`${command}: ${(error as Error).message}`);
+    // A ConfigError lists one problem per line, with its values made safe where it is built.
+    const { message } = error as Error;
+    output.err(`${command}: ${error instanceof ConfigError ? message : safeText(message, MAX_LINE_CHARS)}`);
     return 1;
   }
   return 0;

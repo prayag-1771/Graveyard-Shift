@@ -1,6 +1,7 @@
 // --units, --night and --config: a short trial beside the real night.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { HELP, run } from "../src/cli.ts";
@@ -146,6 +147,65 @@ test("--config loads another file, with its paths resolved from the repository r
   assert.match((await call(dir, "status", "--config", "missing.json")).err, /Config file not found: .*missing\.json/);
   writeFileSync(path.join(dir, "bad.json"), "{}");
   assert.match((await call(dir, "plan", "--config", "bad.json")).err, /Invalid .*bad\.json:/);
+});
+
+test("command-line and config text cannot forge console lines", async (t) => {
+  const dir = project(t, ["a"], (config) => (config.github.owner = "me\r\nforged\u001b[2J"));
+  const hostile = "x\r\nforged\u001b[31m";
+  for (const argv of [[hostile], ["plan", `--${hostile}`], ["plan", "--units", hostile], ["plan", "--config", `${hostile}.json`]]) {
+    const { err } = await call(dir, ...argv);
+    assert.doesNotMatch(err, /\u001b|\r|\nforged/, JSON.stringify(argv));
+  }
+  const planned = await call(dir, "plan");
+  assert.equal(planned.code, 0, planned.err);
+  assert.match(planned.out, /push to me forged \[2J\//);
+  assert.doesNotMatch(planned.out, /\u001b|\r|\nforged/);
+
+  // The real console gets one call per line.
+  const printed = t.mock.method(console, "error", () => {});
+  await run([hostile], undefined, dir);
+  for (const { arguments: args } of printed.mock.calls) assert.doesNotMatch(String(args[0]), /[\r\n\u001b]/);
+  assert.equal(printed.mock.calls[0]!.arguments[0], "Unknown command: x forged [31m");
+});
+
+test("--config must be an existing .json file inside the repository", async (t) => {
+  const dir = project(t, ["a"]);
+  const valid = readFileSync(path.join(dir, "graveyard.config.json"), "utf8");
+  const outside = mkdtempSync(path.join(tmpdir(), "graveyard-outside-"));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  // Valid configs, so that only their location can be the reason to refuse them.
+  writeFileSync(path.join(outside, "x.json"), valid);
+  const sibling = `${dir}-x.json`;
+  writeFileSync(sibling, valid);
+  t.after(() => rmSync(sibling, { force: true }));
+  // A junction needs no special rights on Windows; elsewhere this is an ordinary symlink.
+  symlinkSync(outside, path.join(dir, "linked"), "junction");
+
+  for (const file of [`../${path.basename(sibling)}`, "../x.json", path.join(outside, "x.json"), "linked/x.json"]) {
+    const result = await call(dir, "plan", "--config", file);
+    assert.equal(result.code, 1, file);
+    assert.match(result.err, /--config: .* resolves outside the repository/, file);
+  }
+  writeFileSync(path.join(dir, "config.txt"), valid);
+  mkdirSync(path.join(dir, "folder.json"));
+  for (const file of ["config.txt", ".env", "folder.json"]) {
+    assert.match((await call(dir, "plan", "--config", file)).err, /is not a \.json file/, file);
+  }
+  assert.match((await call(dir, "plan", "--config", "none.json")).err, /Config file not found/);
+});
+
+test("--night cannot follow a link out of the repository", async (t) => {
+  const dir = project(t, ["a"]);
+  const outside = mkdtempSync(path.join(tmpdir(), "graveyard-outside-"));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  mkdirSync(path.join(dir, "runs"));
+  symlinkSync(outside, path.join(dir, "runs", "elsewhere"), "junction");
+  for (const command of ["night", "plan", "status", "report"]) {
+    const result = await call(dir, command, "--night", "elsewhere");
+    assert.equal(result.code, 1, command);
+    assert.match(result.err, /--night: .* resolves outside the repository/);
+  }
+  assert.deepEqual(readdirSync(outside), []);
 });
 
 test("night takes all three options from the command line", async (t) => {

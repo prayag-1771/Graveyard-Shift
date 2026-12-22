@@ -323,7 +323,12 @@ async function runJob(
     } else {
       const failed = queue.fail(leaseId, failure, { retryInMs: options.retryMs ?? RETRY_MS });
       const next = failed.state === "dead" ? "gave up, needs you" : "will retry";
-      log.log(agent, `failed ${label} (${next}): ${failure}`, { key: item.idempotencyKey, attempts: failed.attempts });
+      log.log(agent, `failed ${label} (${next}): ${failure}`, {
+        key: item.idempotencyKey,
+        attempts: failed.attempts,
+        // The message is capped; this keeps all of it.
+        error: failure,
+      });
     }
   } catch (error) {
     // The lease ran out (a sleeping laptop, say). The sweep will queue the job again.

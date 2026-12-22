@@ -14,9 +14,22 @@ export function formatTime(date: Date): string {
   return `${two(date.getHours())}:${two(date.getMinutes())}`;
 }
 
+const MAX_TEXT_CHARS = 1000;
+
+/**
+ * Untrusted text (command line, config, model or tool output) made safe for one line of a log
+ * or the console: it cannot start a new line or drive the terminal, and its length is capped.
+ */
+export function safeText(value: unknown, maxChars = MAX_TEXT_CHARS): string {
+  const line = String(value)
+    .replace(/[\r\n]+/g, " ")
+    // Other control characters (ESC starts ANSI sequences), line separators and bidi overrides.
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}\u202A-\u202E\u2066-\u2069]/gu, " ");
+  return line.length > maxChars ? `${line.slice(0, maxChars)}...` : line;
+}
+
 export function formatLine(date: Date, agent: Agent, message: string): string {
-  // One event is one line, whatever the message holds.
-  return `${formatTime(date)} ${agent.padEnd(8)} ${message.replace(/[\r\n]+/g, " ")}`;
+  return `${formatTime(date)} ${agent.padEnd(8)} ${safeText(message)}`;
 }
 
 export function createNightLog(
@@ -31,7 +44,8 @@ export function createNightLog(
   return {
     log(agent, message, detail) {
       const date = now();
-      const safeMessage = redact(message);
+      // Redacted first, so that the cap cannot leave part of a secret behind.
+      const safeMessage = safeText(redact(message));
       const event = { time: date.toISOString(), agent, message: safeMessage, ...(detail && { detail }) };
       const json = JSON.stringify(event, (_key, value: unknown) => (typeof value === "string" ? redact(value) : value));
       // Each append is a single write of one whole line.
