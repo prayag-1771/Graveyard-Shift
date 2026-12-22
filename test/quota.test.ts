@@ -85,6 +85,7 @@ async function setup(t: TestContext) {
 test("a role is a model or a list; tirion only in triage", async (t) => {
   const { dir } = await setup(t);
   const raw = JSON.parse(readFileSync(path.join(dir, "graveyard.config.json"), "utf8"));
+  raw.models = { ...raw.models, triage: "a:b" };
   assert.equal(typeof validateConfig(raw).models.triage, "string");
   raw.models = { triage: ["a:b", "tirion"], writer: ["a:b", "c:d"] };
   assert.deepEqual(validateConfig(raw).models, raw.models);
