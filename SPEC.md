@@ -106,9 +106,10 @@ after a kill rebuilds its state.
   minutes, far longer than a lease.
 - **Fence:** lease with `fenceFor: () => ({ pid: process.pid, startedAt })` so a restarted process
   can log whose lease it found.
-- **Failure:** `fail(leaseId, reason, { retryInMs: 60_000 })`. Default `maxAttempts` is 3; after
-  that the item is `dead` and goes to the report's "needs you" list. Note that an expired lease
-  (a kill) also uses up one attempt.
+- **Failure:** `fail(leaseId, reason, { retryInMs: 60_000 })`. A mutant gets 3 runs in total, then the
+  item is `dead` and goes to the report's "needs you" list. Omega dead-letters an item when its
+  attempts exceed `maxAttempts` (strict `>`), so enqueue `kill-mutant` jobs with `maxAttempts: 2`.
+  An expired lease (a kill) also uses up one attempt.
 - **Equivalent mutant:** `complete(leaseId, { result: { verdict: "equivalent", reason } })`. That
   is a result, not a failure.
 

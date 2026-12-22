@@ -19,7 +19,10 @@ export function formatLine(date: Date, agent: Agent, message: string): string {
   return `${formatTime(date)} ${agent.padEnd(8)} ${message.replace(/[\r\n]+/g, " ")}`;
 }
 
-export function createNightLog(runDir: string, options: { now?: () => Date; secrets?: string[] } = {}): NightLog {
+export function createNightLog(
+  runDir: string,
+  options: { now?: () => Date; secrets?: string[]; echo?: (line: string) => void } = {},
+): NightLog {
   const now = options.now ?? (() => new Date());
   const secrets = options.secrets?.filter((secret) => secret !== "") ?? [];
   const redact = (text: string) => secrets.reduce((out, secret) => out.replaceAll(secret, "[redacted]"), text);
@@ -33,7 +36,9 @@ export function createNightLog(runDir: string, options: { now?: () => Date; secr
       const json = JSON.stringify(event, (_key, value: unknown) => (typeof value === "string" ? redact(value) : value));
       // Each append is a single write of one whole line.
       appendFileSync(path.join(runDir, "events.jsonl"), `${json}\n`);
-      appendFileSync(path.join(runDir, "night-shift.log"), `${formatLine(date, agent, safeMessage)}\n`);
+      const line = formatLine(date, agent, safeMessage);
+      appendFileSync(path.join(runDir, "night-shift.log"), `${line}\n`);
+      options.echo?.(line);
     },
   };
 }

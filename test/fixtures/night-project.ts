@@ -1,0 +1,30 @@
+// A temporary project for night tests, with fake job handlers instead of Stryker and models.
+import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { loadConfig, type LoadedConfig } from "../../src/config.ts";
+import type { JobHandler } from "../../src/night.ts";
+
+export function makeProject(unitNames: string[]): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "graveyard-night-"));
+  const repoConfig = path.join(import.meta.dirname, "..", "..", "graveyard.config.json");
+  const config = JSON.parse(readFileSync(repoConfig, "utf8"));
+  config.units = unitNames.map((name) => ({ name, source: `src/${name}.js`, tests: [`test/${name}.test.js`] }));
+  writeFileSync(path.join(dir, "graveyard.config.json"), JSON.stringify(config));
+  return dir;
+}
+
+export const projectConfig = (dir: string): LoadedConfig => loadConfig({ rootDir: dir, env: {} });
+
+/** Appends one line per run to calls.txt; never returns for the job named `hang`. */
+export function recordingHandler(dir: string, hang?: string): JobHandler {
+  return async (item) => {
+    const { name } = item.payload.unit as { name: string };
+    appendFileSync(path.join(dir, "calls.txt"), `${name}\n`);
+    if (name === hang) {
+      await new Promise(() => setInterval(() => {}, 1000));
+    }
+  };
+}
+
+export const calls = (dir: string): string[] => readFileSync(path.join(dir, "calls.txt"), "utf8").trim().split("\n");

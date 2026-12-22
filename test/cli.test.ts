@@ -4,34 +4,39 @@ import path from "node:path";
 import { test } from "node:test";
 import { HELP, run } from "../src/cli.ts";
 
-function call(...argv: string[]) {
+/** A directory without a config, so no command here can start a real night. */
+const empty = path.join(import.meta.dirname, "fixtures");
+
+async function call(...argv: string[]) {
   let out = "";
   let err = "";
-  const code = run(argv, { out: (text) => (out += text), err: (text) => (err += text) });
+  const code = await run(argv, { out: (text) => (out += text), err: (text) => (err += text) }, empty);
   return { code, out, err };
 }
 
-test("help is shown for no command, help and --help", () => {
+test("help is shown for no command, help and --help", async () => {
   for (const argv of [[], ["help"], ["--help"], ["-h"], ["night", "--help"]]) {
-    assert.deepEqual(call(...argv), { code: 0, out: HELP, err: "" });
+    assert.deepEqual(await call(...argv), { code: 0, out: HELP, err: "" });
   }
 });
 
-test("every spec command is routed", () => {
-  for (const argv of [
-    ["setup-fork"],
-    ["plan"],
-    ["night", "--until", "07:30", "--budget-usd", "5"],
-    ["status"],
-    ["report", "--night", "2026-12-23"],
-  ]) {
-    const result = call(...argv);
+test("every spec command is routed", async () => {
+  for (const argv of [["setup-fork"], ["plan"], ["report", "--night", "2026-12-23"]]) {
+    const result = await call(...argv);
     assert.equal(result.code, 1);
     assert.equal(result.err, `${argv[0]}: not built yet`);
   }
 });
 
-test("usage errors exit 2", () => {
+test("night and status need a config", async () => {
+  for (const argv of [["night", "--until", "07:30", "--budget-usd", "5"], ["status"]]) {
+    const result = await call(...argv);
+    assert.equal(result.code, 1);
+    assert.match(result.err, /Config file not found/);
+  }
+});
+
+test("usage errors exit 2", async () => {
   for (const argv of [
     ["dig"],
     ["toString"],
@@ -41,7 +46,7 @@ test("usage errors exit 2", () => {
     ["night", "--budget-usd", "0"],
     ["report", "--night", "yesterday"],
   ]) {
-    assert.equal(call(...argv).code, 2, argv.join(" "));
+    assert.equal((await call(...argv)).code, 2, argv.join(" "));
   }
 });
 

@@ -46,11 +46,12 @@ test("keys follow the spec", () => {
   const mutants = parseReport(fixture);
   const mutant = mutants.find((m) => m.id === "1")!;
   const hash = createHash("sha1").update("MILLISECONDS_A_YEAR * 12").digest("hex").slice(0, 8);
-  assert.equal(mutantKey(mutant), `mutant:${source}:10:30:ArithmeticOperator:${hash}`);
-  // The spec's key has no end position, so nested expressions that start together share one.
-  assert.equal(new Set(mutants.map(mutantKey)).size, 302);
-  const byId = (id: string) => mutants.find((m) => m.id === id)!;
-  assert.equal(mutantKey(byId("162")), mutantKey(byId("166")));
+  assert.equal(mutantKey(mutant), `mutant:${source}:10:30-10:54:ArithmeticOperator:${hash}`);
+});
+
+test("the duration report gives one key per mutant", () => {
+  // Nested expressions share a start, mutator and replacement, so the end position must count.
+  assert.equal(new Set(parseReport(fixture).map(mutantKey)).size, 308);
 });
 
 test("a mutate range has 0-based columns", () => {

@@ -1,5 +1,10 @@
 // Command routing. See SPEC.md section 11.
+import path from "node:path";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
+import { loadConfig } from "./config.ts";
+import { mutateUnitJob } from "./jobs/mutateUnit.ts";
+import { listNights, moneySpent, runNight } from "./night.ts";
+import { countJobs, holderPid, jobLabel, openQueue } from "./queue.ts";
 
 export const HELP = `Graveyard Shift: mutation testing overnight.
 
@@ -49,8 +54,56 @@ function checkValues(values: Record<string, unknown>): void {
   }
 }
 
-/** Returns the process exit code: 0 ok, 1 command not built, 2 usage error. */
-export function run(argv: string[], output: Output = consoleOutput): number {
+async function night(rootDir: string, values: Record<string, unknown>, output: Output): Promise<void> {
+  const config = loadConfig({ rootDir });
+  const stop = new AbortController();
+  // A second Ctrl+C finds no listener and ends the process at once.
+  const onSigint = () => {
+    output.err("Stopping after the current job. Press Ctrl+C again to stop now.");
+    stop.abort();
+  };
+  process.once("SIGINT", onSigint);
+  try {
+    await runNight({
+      config,
+      handlers: { "mutate-unit": mutateUnitJob() },
+      until: values.until as string | undefined,
+      budgetUsd: values["budget-usd"] === undefined ? undefined : Number(values["budget-usd"]),
+      signal: stop.signal,
+      echo: (line) => output.out(line),
+    });
+  } finally {
+    process.removeListener("SIGINT", onSigint);
+  }
+}
+
+/** Reads the latest night's files; changes nothing. */
+function status(rootDir: string, output: Output): void {
+  const config = loadConfig({ rootDir });
+  const runsDir = path.join(rootDir, "runs");
+  const latest = listNights(runsDir).at(-1);
+  if (latest === undefined) {
+    output.out("No night has run yet.");
+    return;
+  }
+  const nightDir = path.join(runsDir, latest);
+  const queue = openQueue(nightDir);
+  const lines = [`Night ${latest}`];
+  for (const [kind, states] of Object.entries(countJobs(queue))) {
+    lines.push(`  ${kind.padEnd(13)} ${Object.entries(states).map(([state, n]) => `${n} ${state}`).join(", ")}`);
+  }
+  const current = queue.list({ state: "leased" }).map((item) => {
+    const stale = item.leaseExpiresAt! < Date.now() ? ", stale" : "";
+    return `${jobLabel(item)} (pid ${holderPid(item)}${stale})`;
+  });
+  queue.close?.();
+  lines.push(`Current job: ${current.join(", ") || "none"}`);
+  lines.push(`Money spent: $${moneySpent(nightDir).toFixed(2)} of $${config.budgetUsd.toFixed(2)}`);
+  output.out(lines.join("\n"));
+}
+
+/** Returns the process exit code: 0 ok, 1 failed or not built, 2 usage error. */
+export async function run(argv: string[], output: Output = consoleOutput, rootDir = process.cwd()): Promise<number> {
   const [command, ...rest] = argv;
   if (command === undefined || command === "help" || argv.includes("--help") || argv.includes("-h")) {
     output.out(HELP);
@@ -61,16 +114,28 @@ export function run(argv: string[], output: Output = consoleOutput): number {
     output.err(`Unknown command: ${command}\n\n${HELP}`);
     return 2;
   }
+  let values: Record<string, unknown>;
   try {
-    checkValues(parseArgs({ args: rest, options, allowPositionals: false }).values);
+    values = parseArgs({ args: rest, options, allowPositionals: false }).values;
+    checkValues(values);
   } catch (error) {
     output.err(`${command}: ${(error as Error).message}`);
     return 2;
   }
-  output.err(`${command}: not built yet`);
-  return 1;
+  try {
+    if (command === "night") await night(rootDir, values, output);
+    else if (command === "status") status(rootDir, output);
+    else {
+      output.err(`${command}: not built yet`);
+      return 1;
+    }
+  } catch (error) {
+    output.err(`${command}: ${(error as Error).message}`);
+    return 1;
+  }
+  return 0;
 }
 
 if (import.meta.main ?? process.argv[1] === import.meta.filename) {
-  process.exitCode = run(process.argv.slice(2));
+  process.exitCode = await run(process.argv.slice(2));
 }
