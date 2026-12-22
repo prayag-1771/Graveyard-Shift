@@ -27,6 +27,7 @@ Thumbs.db
 !runs/*/night-shift.log
 !runs/*/morning-report.md
 !runs/*/morning-report.html
+!runs/*/trace.json
 
 # Local Claude Code settings
 .claude/settings.local.json

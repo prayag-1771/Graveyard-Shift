@@ -8,6 +8,7 @@ import {
   type ModelProvider,
   type OmegaSpendBudgetPolicy,
   type ToolDefinition,
+  type TraceSink,
 } from "@future-agi/omega-core";
 import { runTests } from "../tools/testRunner.ts";
 import { registryOf } from "./models.ts";
@@ -82,6 +83,7 @@ export async function omegaWriter(
   request: WriteRequest,
   model: ModelProvider,
   spendBudget: OmegaSpendBudgetPolicy,
+  run: { trace?: TraceSink; sessionId?: string } = {},
 ): Promise<void> {
   const tools = new ToolRegistry();
   const definitions = writerTools(request);
@@ -100,6 +102,8 @@ export async function omegaWriter(
     maxTurns: MAX_TURNS,
     spendBudget,
     streaming: "off",
+    ...(run.trace && { trace: run.trace }),
+    autoTracing: false,
   });
-  await runtime.run(writer.spec, { input: request.task });
+  await runtime.run(writer.spec, { input: request.task, ...(run.sessionId && { sessionId: run.sessionId }) });
 }

@@ -70,6 +70,7 @@ function makeNight(t: TestContext) {
     [
       at(1, "ranked 2 units (sonar): 1 high, 1 normal, 0 low", "scout"),
       at(2, "killed a", "hunter"),
+      at(3, "tracing to runs/2026-12-23/trace.json only (no Future AGI keys)"),
       at(3, "restart: 4 done, 2 queued, 1 leased (stale, held by pid 7)"),
       at(3, "picked up again from step 5 of 6 (verify) for a ConditionalExpression at L20"),
       at(4, "no more kill-mutant jobs"),

@@ -188,6 +188,22 @@ Signals: `SIGINT` (Ctrl+C) finishes the current step, saves, and exits. A hard k
 window, `taskkill /F`, pulling the power) is the case the queue and checkpoints are for: run the
 same command again and it resumes.
 
+**Disk space.** A full disk in the middle of a queue append or a checkpoint write is the one crash
+that can damage state, and an unattended night on a nearly full drive will meet it. So the night
+checks free space (`fs.statfs`) on the drive that holds `runs/` and on the drive that holds
+`work/target`, at startup and before each job:
+
+- Below `disk.minFreeMb` (default 1024) on either: lease nothing new and go to wrap-up (step 3's
+  rescore and step 4), logging `disk low: <n> MB free on <drive>, wrapping up`. The report says so
+  under "Needs you".
+- Below `disk.stopFreeMb` (default 256): stop at once after the current step, as on `SIGINT`,
+  without wrap-up, logging `disk almost full: <n> MB free on <drive>, stopped; free space and run
+  night again`. Wrap-up writes a report and pushes a branch, which may not fit.
+- At startup, below `disk.minFreeMb`: refuse to start, with the same message and exit code 3.
+- Each night deletes its Stryker sandboxes (`.stryker-tmp`) after every unit, and keeps only the
+  last JSON report per unit in `runs/<night>/stryker/`.
+- `plan` and `status` print the free space on both drives.
+
 **Pull-the-plug test (manual, for the video):** start `night`, wait until the log shows a job in
 `verify`, kill the process, run `night` again. Expected: the log shows the restart counts, the
 stale lease being reclaimed, and `picked up again from step 5 of 6 (verify)`. Nothing already

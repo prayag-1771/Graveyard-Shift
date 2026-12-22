@@ -38,6 +38,15 @@ export function resolveCommand(command: string, args: string[]): [string, string
   return [command, args];
 }
 
+/** Never handed to a child: model-written tests run in them. SPEC.md section 12. */
+const WITHHELD = new Set(["FI_API_KEY", "FI_SECRET_KEY"]);
+
+function childEnv(extra: RunOptions["env"]): NodeJS.ProcessEnv {
+  const entries = Object.entries({ ...process.env, ...extra });
+  // Windows variable names are not case-sensitive.
+  return Object.fromEntries(entries.filter(([name]) => !WITHHELD.has(name.toUpperCase())));
+}
+
 /** taskkill by absolute path, so that nothing on PATH can stand in for it. */
 export function taskkillPath(env: Record<string, string | undefined> = process.env): string {
   return path.win32.join(env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
@@ -66,7 +75,7 @@ export function runCommand(command: string, args: string[], options: RunOptions)
   return new Promise((resolve, reject) => {
     const child = spawn(program, programArgs, {
       cwd: options.cwd,
-      env: { ...process.env, ...options.env },
+      env: childEnv(options.env),
       shell: false,
       stdio: ["ignore", "pipe", "pipe"],
       detached: process.platform !== "win32",

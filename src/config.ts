@@ -76,6 +76,8 @@ export interface GraveyardConfig {
   ladder?: Rung[];
   /** Absent means dead mutants are retried after 7 days. */
   ledger?: { retryDeadAfterDays: number };
+  /** captureContent sends prompts and code to Future AGI; absent means false. */
+  tracing?: { captureContent: boolean };
   models: ModelsConfig;
   budgetUsd: number;
   until: string;
@@ -330,6 +332,12 @@ export function validateConfig(raw: unknown, source = "graveyard.config.json"): 
   if (raw.ledger !== undefined) {
     const { retryDeadAfterDays = 7 } = v.object(raw.ledger, "ledger");
     config.ledger = { retryDeadAfterDays: v.positive(retryDeadAfterDays, "ledger.retryDeadAfterDays") };
+  }
+
+  if (raw.tracing !== undefined) {
+    const { captureContent = false } = v.object(raw.tracing, "tracing");
+    if (typeof captureContent !== "boolean") v.fail("tracing.captureContent", "true or false", captureContent);
+    config.tracing = { captureContent: captureContent === true };
   }
 
   if (v.errors.length > 0) {

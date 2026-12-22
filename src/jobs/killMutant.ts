@@ -184,6 +184,10 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       return { verdict: "killed", commit: committed, bug, testName: testName ?? prefix, ...(writer && { writer }) };
     }
 
+    // One mutant's calls group together in the trace.
+    const sessionId = `${context.night}:${key}`;
+    const traced = { ...(context.trace && { trace: context.trace }), autoTracing: false };
+
     if (cached?.nightDir !== nightDir) cached = new ModelQuota(nightDir, log, context.now);
     const quota = cached;
     const free = (name: string) => quota.isFree(name);
@@ -273,8 +277,8 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
               })
             : await onModels("triage", [name], async (model, spendBudget) => {
                 // Spend is counted in generate(), so calls must not stream.
-                const runtime = new OmegaRuntime({ providers: registryOf(model), spendBudget, streaming: "off" });
-                return String((await runtime.run(triageAgent(model.id).spec, { input: question })).content);
+                const runtime = new OmegaRuntime({ ...traced, providers: registryOf(model), spendBudget, streaming: "off" });
+                return String((await runtime.run(triageAgent(model.id).spec, { input: question, sessionId })).content);
               });
         if (reply !== undefined) return reply;
       }
@@ -321,7 +325,7 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
                 return true;
               })
             : await onModels(roleOf(rung), names, async (model, spendBudget) => {
-                await omegaWriter(request, model, spendBudget);
+                await omegaWriter(request, model, spendBudget, { trace: context.trace, sessionId });
                 return true;
               });
         if (written) return { skipped: false, reason: decision.reason };
@@ -409,7 +413,7 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
     const tools = new ToolRegistry();
     for (const tool of definition.tools) tools.register(tool);
     const runner = new AgentWorkflowRunner({
-      runtime: new OmegaRuntime({ tools }),
+      runtime: new OmegaRuntime({ ...traced, tools }),
       // Every step is safe to run again after a kill, so no tool journal is kept.
       journal: false,
       onEvent: (event) => {
@@ -424,6 +428,7 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
 
     const input = {
       input: JSON.parse(JSON.stringify({ unit, mutant, attempt: item.attempts + 1, previousFailures: failures() })),
+      sessionId,
       ...(signal && { drain: signal }),
     };
     const saved = readJson<AgentWorkflowCheckpoint>(checkpointFile);

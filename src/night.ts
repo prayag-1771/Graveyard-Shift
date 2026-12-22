@@ -2,7 +2,7 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { JsonObject } from "@future-agi/omega-core";
+import type { JsonObject, TraceSink } from "@future-agi/omega-core";
 import type { LeasedWork, WorkQueue, WorkQueueItem } from "@future-agi/omega-core/harness-os-process-queue";
 import { readWriterRecord } from "./agents/ladder.ts";
 import { DeferredError } from "./agents/rateLimit.ts";
@@ -30,6 +30,7 @@ import { unitHashes, type UnitHashes } from "./state/hashes.ts";
 import { ledgerPath, openLedger, type Ledger, type MutantEntry, type UnitScan } from "./state/ledger.ts";
 import { runCommand } from "./tools/exec.ts";
 import { checkoutBranch, git, trailerValues } from "./tools/git.ts";
+import { createTracing } from "./tracing.ts";
 import { prioritize, rankBySonar, SonarClient, type FileMeasures, type Priority } from "./tools/sonar.ts";
 import { mutantKey, type Mutant, type Score } from "./tools/stryker.ts";
 import { buildTestCommand } from "./tools/testRunner.ts";
@@ -57,6 +58,8 @@ export interface NightContext {
   fetch?: typeof fetch;
   /** The night's clock; defaults to Date.now. */
   now?: () => number;
+  /** Where every Omega runtime of the night records its trace. */
+  trace?: TraceSink;
   /** What earlier nights found out. */
   ledger?: Ledger;
 }
@@ -556,7 +559,9 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
     echo: options.echo,
   });
   const queue = openQueue(nightDir, { leaseMs: options.leaseMs, now: options.now });
+  const tracing = createTracing(nightDir, config, log);
   const context: NightContext = {
+    trace: tracing.sink,
     config,
     night,
     nightDir,
@@ -601,5 +606,7 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
     return "finished";
   } finally {
     queue.close?.();
+    // Last, so that the report is already written.
+    await tracing.close();
   }
 }
