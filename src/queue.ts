@@ -87,10 +87,15 @@ const startedAt = new Date().toISOString();
  * Leases the strongest ready job among `kinds`, oldest first within a priority. Omega's lease()
  * filters by one kind only, so the job is picked here and leased by its key.
  */
-export function leaseNext(queue: WorkQueue, kinds: readonly string[], now: number): LeasedWork | undefined {
+export function leaseNext(
+  queue: WorkQueue,
+  kinds: readonly string[],
+  now: number,
+  accepts: (item: WorkQueueItem) => boolean = () => true,
+): LeasedWork | undefined {
   const [next] = queue
     .list({ state: "queued" })
-    .filter((item) => kinds.includes(item.kind) && (item.notBefore ?? 0) <= now)
+    .filter((item) => kinds.includes(item.kind) && (item.notBefore ?? 0) <= now && accepts(item))
     .sort((a, b) => WORK_PRIORITY_RANK[a.priority] - WORK_PRIORITY_RANK[b.priority]);
   if (next === undefined) return undefined;
   return queue.lease("night-worker", {

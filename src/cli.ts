@@ -3,13 +3,13 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import { findTirion } from "./agents/tirionWriter.ts";
-import { loadConfig } from "./config.ts";
+import { loadConfig, selectUnits, type LoadedConfig } from "./config.ts";
 import { finishNight } from "./finish.ts";
 import { killMutantJob } from "./jobs/killMutant.ts";
 import { mutateUnitJob } from "./jobs/mutateUnit.ts";
 import { rescoreUnitJob } from "./jobs/rescoreUnit.ts";
 import { listNights, moneySpent, rankUnits, readJson, runNight } from "./night.ts";
-import { countJobs, holderPid, jobLabel, openQueue } from "./queue.ts";
+import { countJobs, holderPid, jobLabel, openQueue, unitOf } from "./queue.ts";
 import { writeMorningReport } from "./report/morningReport.ts";
 import { setupFork } from "./setupFork.ts";
 
@@ -22,19 +22,28 @@ Commands:
   plan                                     Print the ranked units and tonight's work; changes nothing
   night [--until HH:MM] [--budget-usd N]   Run (or resume) tonight's shift
   status                                   Queue counts, current job, money spent
-  report [--night <date>]                  Rebuild the morning report
+  report [--night <name>]                  Rebuild the morning report
   help                                     Show this help
 
 Options:
+  --units <name,name>                      night, plan, status: only these units
+  --night <name>                           night, plan, status, report: use runs/<name> and the branch
+                                           graveyard/night-<name> instead of today's date
+  --config <path>                          Any command: load this config file instead of
+                                           ./graveyard.config.json
   -h, --help                               Show this help
 `;
 
+const CONFIG: ParseArgsOptionsConfig = { config: { type: "string" } };
+const NIGHT: ParseArgsOptionsConfig = { ...CONFIG, night: { type: "string" } };
+const UNITS: ParseArgsOptionsConfig = { ...NIGHT, units: { type: "string" } };
+
 const COMMANDS: Record<string, ParseArgsOptionsConfig> = {
-  "setup-fork": {},
-  plan: {},
-  night: { until: { type: "string" }, "budget-usd": { type: "string" } },
-  status: {},
-  report: { night: { type: "string" } },
+  "setup-fork": CONFIG,
+  plan: UNITS,
+  night: { ...UNITS, until: { type: "string" }, "budget-usd": { type: "string" } },
+  status: UNITS,
+  report: NIGHT,
 };
 
 export interface Output {
@@ -48,7 +57,7 @@ const consoleOutput: Output = {
 };
 
 function checkValues(values: Record<string, unknown>): void {
-  const { until, night } = values;
+  const { until, night, units, config } = values;
   const budget = values["budget-usd"];
   if (typeof until === "string" && !/^([01]\d|2[0-3]):[0-5]\d$/.test(until)) {
     throw new Error("--until must be a time as HH:MM");
@@ -56,13 +65,32 @@ function checkValues(values: Record<string, unknown>): void {
   if (typeof budget === "string" && !(Number.isFinite(Number(budget)) && Number(budget) > 0)) {
     throw new Error("--budget-usd must be a positive number");
   }
-  if (typeof night === "string" && !/^\d{4}-\d{2}-\d{2}$/.test(night)) {
-    throw new Error("--night must be a date as YYYY-MM-DD");
+  if (typeof night === "string" && !/^[\w-]+$/.test(night)) {
+    throw new Error('--night may hold only letters, digits, "-" and "_"');
   }
+  if (typeof units === "string" && unitNames(values)!.length === 0) {
+    throw new Error("--units needs at least one unit name");
+  }
+  if (config === "") throw new Error("--config needs a path");
+}
+
+function unitNames(values: Record<string, unknown>): string[] | undefined {
+  return (values.units as string | undefined)
+    ?.split(",")
+    .map((name) => name.trim())
+    .filter(Boolean);
+}
+
+/** The config named by --config, and the units named by --units, which must be in it. */
+function load(rootDir: string, values: Record<string, unknown>): { config: LoadedConfig; units?: string[] } {
+  const config = loadConfig({ rootDir, configPath: values.config as string | undefined });
+  const units = unitNames(values);
+  if (units) selectUnits(config, units);
+  return { config, units };
 }
 
 async function night(rootDir: string, values: Record<string, unknown>, output: Output): Promise<void> {
-  const config = loadConfig({ rootDir });
+  const { config, units } = load(rootDir, values);
   // Better to stop now than to use up every mutant's attempts on a missing program.
   if (config.writer === "tirion" && !findTirion(config.env)) {
     throw new Error("cannot find tirion on PATH or in %LOCALAPPDATA%\\Programs\\tirion (or set writer to \"omega\")");
@@ -79,6 +107,8 @@ async function night(rootDir: string, values: Record<string, unknown>, output: O
       config,
       handlers: { "mutate-unit": mutateUnitJob(), "kill-mutant": killMutantJob(), "rescore-unit": rescoreUnitJob() },
       finish: finishNight,
+      night: values.night as string | undefined,
+      units,
       until: values.until as string | undefined,
       budgetUsd: values["budget-usd"] === undefined ? undefined : Number(values["budget-usd"]),
       signal: stop.signal,
@@ -89,22 +119,24 @@ async function night(rootDir: string, values: Record<string, unknown>, output: O
   }
 }
 
-/** Reads the latest night's files; changes nothing. */
-function status(rootDir: string, output: Output): void {
-  const config = loadConfig({ rootDir });
+/** Reads the latest or the named night's files; changes nothing. */
+function status(rootDir: string, values: Record<string, unknown>, output: Output): void {
+  const { config, units } = load(rootDir, values);
   const runsDir = path.join(rootDir, "runs");
-  const latest = listNights(runsDir).at(-1);
-  if (latest === undefined) {
-    output.out("No night has run yet.");
+  const named = values.night as string | undefined;
+  const chosen = named ?? listNights(runsDir).at(-1);
+  if (chosen === undefined || !existsSync(path.join(runsDir, chosen))) {
+    output.out(named === undefined ? "No night has run yet." : `Night ${named} has not run yet.`);
     return;
   }
-  const nightDir = path.join(runsDir, latest);
+  const nightDir = path.join(runsDir, chosen);
   const queue = openQueue(nightDir);
-  const lines = [`Night ${latest}`];
-  for (const [kind, states] of Object.entries(countJobs(queue))) {
+  const items = queue.list().filter((item) => !units || units.includes(unitOf(item).name));
+  const lines = [`Night ${chosen}`];
+  for (const [kind, states] of Object.entries(countJobs({ ...queue, list: () => items }))) {
     lines.push(`  ${kind.padEnd(13)} ${Object.entries(states).map(([state, n]) => `${n} ${state}`).join(", ")}`);
   }
-  const current = queue.list({ state: "leased" }).map((item) => {
+  const current = items.filter((item) => item.state === "leased").map((item) => {
     const stale = item.leaseExpiresAt! < Date.now() ? ", stale" : "";
     return `${jobLabel(item)} (pid ${holderPid(item)}${stale})`;
   });
@@ -115,10 +147,10 @@ function status(rootDir: string, output: Output): void {
 }
 
 /** Prints the ranking and what a night would do; writes nothing. */
-async function plan(rootDir: string, output: Output): Promise<void> {
-  const config = loadConfig({ rootDir });
+async function plan(rootDir: string, values: Record<string, unknown>, output: Output): Promise<void> {
+  const { config, units } = load(rootDir, values);
   const targetDir = path.resolve(rootDir, config.target.dir);
-  const { by, ranked, problem } = await rankUnits(config, targetDir);
+  const { by, ranked, problem } = await rankUnits(units ? selectUnits(config, units) : config, targetDir);
   const lines = problem ? [`Cannot rank by SonarQube: ${problem}`] : [];
   if (by === "line count" && !existsSync(targetDir)) {
     lines.push(`The target is not cloned yet (${config.target.dir}), so line counts are unknown.`);
@@ -127,13 +159,14 @@ async function plan(rootDir: string, output: Output): Promise<void> {
   for (const { unit, priority, detail } of ranked) lines.push(`  ${priority.padEnd(7)} ${unit.name} (${detail})`);
 
   const runsDir = path.join(rootDir, "runs");
-  const latest = listNights(runsDir).at(-1);
+  const named = values.night as string | undefined;
+  const latest = named ?? listNights(runsDir).at(-1);
   const state = latest === undefined ? undefined : readJson<{ finishedAt?: number }>(path.join(runsDir, latest, "night.json"));
   if (state && state.finishedAt === undefined) {
     lines.push(`Night ${latest} is unfinished: "night" resumes it if its end time has not come.`);
   }
   lines.push(
-    `Tonight: mutate each unit on ${config.target.nightBranchPrefix}<date>, then write a test for each survivor ` +
+    `Tonight: mutate each unit on ${config.target.nightBranchPrefix}${named ?? "<date>"}, then write a test for each survivor ` +
       `with the ${config.writer} writer until 45 minutes before ${config.until} or $${config.budgetUsd} is spent.`,
     `Then: rescore, push to ${config.github.owner}/${config.github.repo}, open a draft PR and write the report.`,
   );
@@ -141,18 +174,17 @@ async function plan(rootDir: string, output: Output): Promise<void> {
 }
 
 function report(rootDir: string, values: Record<string, unknown>, output: Output): void {
-  const config = loadConfig({ rootDir });
+  const { config } = load(rootDir, values);
   const runsDir = path.join(rootDir, "runs");
-  const nights = listNights(runsDir);
-  const chosen = (values.night as string | undefined) ?? nights.at(-1);
+  const chosen = (values.night as string | undefined) ?? listNights(runsDir).at(-1);
   if (chosen === undefined) throw new Error("No night has run yet");
-  if (!nights.includes(chosen)) throw new Error(`There is no night ${chosen} in ${runsDir}`);
+  if (!existsSync(path.join(runsDir, chosen))) throw new Error(`There is no night ${chosen} in ${runsDir}`);
   const files = writeMorningReport(path.join(runsDir, chosen), config);
   output.out(`${files.markdown}\n${files.html}`);
 }
 
-async function fork(rootDir: string, output: Output): Promise<void> {
-  const config = loadConfig({ rootDir });
+async function fork(rootDir: string, values: Record<string, unknown>, output: Output): Promise<void> {
+  const { config } = load(rootDir, values);
   const added = await setupFork(config);
   if (added.length === 0) {
     output.out("The fork is already set up.");
@@ -187,10 +219,10 @@ export async function run(argv: string[], output: Output = consoleOutput, rootDi
   }
   try {
     if (command === "night") await night(rootDir, values, output);
-    else if (command === "status") status(rootDir, output);
-    else if (command === "plan") await plan(rootDir, output);
+    else if (command === "status") status(rootDir, values, output);
+    else if (command === "plan") await plan(rootDir, values, output);
     else if (command === "report") report(rootDir, values, output);
-    else await fork(rootDir, output);
+    else await fork(rootDir, values, output);
   } catch (error) {
     output.err(`${command}: ${(error as Error).message}`);
     return 1;

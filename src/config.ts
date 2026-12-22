@@ -243,8 +243,18 @@ function readPrices(v: Validator, value: unknown): Record<string, ModelPrice> {
   return Object.fromEntries(entries);
 }
 
-export function validateConfig(raw: unknown): GraveyardConfig {
-  if (!isObject(raw)) throw new ConfigError("graveyard.config.json: expected a JSON object");
+/** The config with only the named units. An unknown name is an error. */
+export function selectUnits<T extends GraveyardConfig>(config: T, names: string[]): T {
+  const valid = config.units.map((unit) => unit.name);
+  const unknown = names.filter((name) => !valid.includes(name));
+  if (unknown.length > 0) {
+    throw new ConfigError(`Unknown unit: ${unknown.join(", ")}. Valid names: ${valid.join(", ")}`);
+  }
+  return { ...config, units: config.units.filter((unit) => names.includes(unit.name)) };
+}
+
+export function validateConfig(raw: unknown, source = "graveyard.config.json"): GraveyardConfig {
+  if (!isObject(raw)) throw new ConfigError(`${source}: expected a JSON object`);
   const v = new Validator();
   const stryker = v.object(raw.stryker, "stryker");
   const models = v.object(raw.models, "models");
@@ -270,7 +280,7 @@ export function validateConfig(raw: unknown): GraveyardConfig {
   if (models.prices !== undefined) config.models.prices = readPrices(v, models.prices);
 
   if (v.errors.length > 0) {
-    throw new ConfigError(`Invalid graveyard.config.json:\n  ${v.errors.join("\n  ")}`);
+    throw new ConfigError(`Invalid ${source}:\n  ${v.errors.join("\n  ")}`);
   }
   return config;
 }
@@ -285,9 +295,10 @@ function readOptional(file: string): string | undefined {
   }
 }
 
-export function loadConfig(options: { rootDir?: string; env?: Env } = {}): LoadedConfig {
+/** Paths inside the config resolve from rootDir, wherever the config file itself is. */
+export function loadConfig(options: { rootDir?: string; env?: Env; configPath?: string } = {}): LoadedConfig {
   const rootDir = path.resolve(options.rootDir ?? process.cwd());
-  const file = path.join(rootDir, "graveyard.config.json");
+  const file = path.resolve(rootDir, options.configPath ?? "graveyard.config.json");
   const text = readOptional(file);
   if (text === undefined) throw new ConfigError(`Config file not found: ${file}`);
 
@@ -299,5 +310,6 @@ export function loadConfig(options: { rootDir?: string; env?: Env } = {}): Loade
   }
 
   const dotEnv = parseEnv(readOptional(path.join(rootDir, ".env")) ?? "");
-  return { ...validateConfig(raw), rootDir, env: { ...dotEnv, ...(options.env ?? process.env) } };
+  const source = options.configPath === undefined ? undefined : file;
+  return { ...validateConfig(raw, source), rootDir, env: { ...dotEnv, ...(options.env ?? process.env) } };
 }

@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { JsonObject } from "@future-agi/omega-core";
 import type { LeasedWork, WorkQueue, WorkQueueItem } from "@future-agi/omega-core/harness-os-process-queue";
 import { RateLimitError } from "./agents/rateLimit.ts";
-import { secretValues, type LoadedConfig, type UnitConfig } from "./config.ts";
+import { secretValues, selectUnits, type LoadedConfig, type UnitConfig } from "./config.ts";
 import { createNightLog, formatTime, type NightLog } from "./log.ts";
 import {
   countJobs,
@@ -57,6 +57,10 @@ export interface NightOptions {
   /** HH:MM; defaults to config.until. */
   until?: string;
   budgetUsd?: number;
+  /** Use runs/<night> and its branch instead of today's date. */
+  night?: string;
+  /** Run only these units' jobs; the others are left as they are. */
+  units?: string[];
   /** Step 1; defaults to preparing the target clone. */
   prepare?: (context: NightContext) => Promise<void>;
   /** Step 4: push, PR, quality gate and morning report. */
@@ -125,15 +129,16 @@ export function listNights(runsDir: string): string[] {
  * The latest night is resumed while it is unfinished and its end time has not come, so a
  * restart after midnight stays in the same night. Otherwise the night is today's.
  */
-function openNight(runsDir: string, until: string, now: number): { night: string; state: NightState } {
-  const latest = listNights(runsDir).at(-1);
+function openNight(runsDir: string, until: string, now: number, name?: string): { night: string; state: NightState } {
+  // Named nights are not listed, so a run without a name never resumes one.
+  const latest = name ?? listNights(runsDir).at(-1);
   if (latest !== undefined) {
     const state = readJson<NightState>(path.join(runsDir, latest, "night.json"));
     if (state && state.finishedAt === undefined && now < nextOccurrence(state.startedAt, until)) {
       return { night: latest, state };
     }
   }
-  const night = localDate(now);
+  const night = name ?? localDate(now);
   const state: NightState = { startedAt: now };
   mkdirSync(path.join(runsDir, night), { recursive: true });
   writeJson(path.join(runsDir, night, "night.json"), state);
@@ -327,7 +332,12 @@ async function runJob(
 }
 
 /** Step 3: one job at a time until nothing is left that may run. */
-async function drain(context: NightContext, options: NightOptions, deadline: number): Promise<void> {
+async function drain(
+  context: NightContext,
+  options: NightOptions,
+  deadline: number,
+  selected: (item: WorkQueueItem) => boolean,
+): Promise<void> {
   const { queue, log, nightDir } = context;
   const now = options.now ?? Date.now;
   const budget = context.budgetUsd;
@@ -349,7 +359,7 @@ async function drain(context: NightContext, options: NightOptions, deadline: num
     // Once wrapping up, only the rescoring of committed units is still worth starting.
     const kinds = (wrappingUp ? (["rescore-unit"] as const) : JOB_KINDS).filter((kind) => options.handlers[kind]);
 
-    const job = leaseNext(queue, kinds, now());
+    const job = leaseNext(queue, kinds, now(), selected);
     if (job) {
       waitLogged = false;
       await runJob(job, options.handlers[job.item.kind as JobKind]!, context, options, rateLogged);
@@ -358,7 +368,8 @@ async function drain(context: NightContext, options: NightOptions, deadline: num
 
     const pending = queue
       .list()
-      .filter((item) => (item.state === "queued" || item.state === "leased") && kinds.some((kind) => kind === item.kind));
+      .filter((item) => (item.state === "queued" || item.state === "leased") && kinds.some((kind) => kind === item.kind))
+      .filter(selected);
     if (pending.length > 0) {
       const wake = Math.min(...pending.map((item) => (item.leaseExpiresAt ?? item.notBefore ?? 0) + 50));
       if (!waitLogged) log.log("system", `waiting until ${formatTime(new Date(wake))} for ${pending.length} job(s)`);
@@ -370,7 +381,7 @@ async function drain(context: NightContext, options: NightOptions, deadline: num
     if (rescoresQueued) return;
     rescoresQueued = true;
     for (const item of queue.list({ state: "done", kind: "kill-mutant" })) {
-      if (item.result?.commit) enqueueRescoreUnit(queue, unitOf(item));
+      if (item.result?.commit && selected(item)) enqueueRescoreUnit(queue, unitOf(item));
     }
   }
 }
@@ -380,7 +391,10 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
   const now = options.now ?? Date.now;
   const until = options.until ?? config.until;
   const runsDir = path.join(config.rootDir, "runs");
-  const { night, state } = openNight(runsDir, until, now());
+  // Checked before anything is written. Jobs still see the whole config.
+  const chosen = options.units ? selectUnits(config, options.units) : config;
+  const selected = (item: WorkQueueItem) => !options.units || options.units.includes(unitOf(item).name);
+  const { night, state } = openNight(runsDir, until, now(), options.night);
   const nightDir = path.join(runsDir, night);
   const log = createNightLog(nightDir, {
     now: () => new Date(now()),
@@ -406,8 +420,8 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
     if (queue.size() > 0) await reclaimStaleLeases(context, now, signal);
     if (!signal?.aborted) {
       // Also completes a queue that a kill left only partly seeded.
-      await seedQueue(context);
-      await drain(context, options, nextOccurrence(state.startedAt, until));
+      await seedQueue({ ...context, config: chosen });
+      await drain(context, options, nextOccurrence(state.startedAt, until), selected);
     }
     if (signal?.aborted) {
       log.log("system", "process stopped");
@@ -421,7 +435,13 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
     await options.finish?.(context);
     // Stopped during step 4: the night stays open, so the next start publishes it.
     if (signal?.aborted) return "stopped";
-    writeJson(path.join(nightDir, "night.json"), { ...state, finishedAt: now() });
+    const held = queue.list().filter((item) => (item.state === "queued" || item.state === "leased") && !selected(item));
+    if (held.length > 0) {
+      // Left unfinished, so that a run without --units picks them up.
+      log.log("system", `${held.length} job(s) of other units left queued: the night stays open`);
+    } else {
+      writeJson(path.join(nightDir, "night.json"), { ...state, finishedAt: now() });
+    }
     return "finished";
   } finally {
     queue.close?.();

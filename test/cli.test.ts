@@ -42,7 +42,7 @@ test("usage errors exit 2", async () => {
     ["plan", "extra"],
     ["night", "--until", "7am"],
     ["night", "--budget-usd", "0"],
-    ["report", "--night", "yesterday"],
+    ["report", "--night", "../yesterday"],
   ]) {
     assert.equal((await call(...argv)).code, 2, argv.join(" "));
   }
