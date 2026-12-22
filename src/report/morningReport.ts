@@ -6,6 +6,7 @@ import { readWriterRecord } from "../agents/ladder.ts";
 import { readModelUse } from "../agents/quota.ts";
 import { secretValues, type LoadedConfig } from "../config.ts";
 import { DISK_LOW } from "../disk.ts";
+import { readEvidence } from "../tools/probe.ts";
 import { graveyardPath, keyHash, STEPS } from "../jobs/killMutant.ts";
 import type { Scores } from "../jobs/mutateUnit.ts";
 import { formatTime } from "../log.ts";
@@ -75,7 +76,7 @@ function timeline(events: Event[]) {
       segmentStart = at;
       restarts.push({ at, resumed: [] });
     }
-    const resumed = /^picked up again from (step \d of 6 \(\w+\) for .*)$/.exec(event.message)?.[1];
+    const resumed = /^picked up again from (step \d of \d \(\w+\) for .*)$/.exec(event.message)?.[1];
     if (resumed) restarts.at(-1)?.resumed.push(resumed);
     previous = at;
   }
@@ -247,7 +248,14 @@ function blocks(nightDir: string, config: LoadedConfig): Block[] {
   if (equivalent.length > 0) {
     needs.push(
       { kind: "text", text: "Equivalent mutants (no test can tell them apart)" },
-      { kind: "list", items: equivalent.map((item) => `${jobLabel(item)}: ${item.result!.reason}`) },
+      {
+        kind: "list",
+        items: equivalent.map((item) => {
+          const { cases } = readEvidence(nightDir, item.idempotencyKey);
+          const evidence = cases ? ` (${cases} probe cases found no difference)` : "";
+          return `${jobLabel(item)}: ${item.result!.reason}${evidence}`;
+        }),
+      },
     );
   }
   if (dead.length > 0) {

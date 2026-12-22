@@ -10,9 +10,10 @@ export function makeProject(unitNames: string[]): string {
   const repoConfig = path.join(import.meta.dirname, "..", "..", "graveyard.config.json");
   const config = JSON.parse(readFileSync(repoConfig, "utf8"));
   config.units = unitNames.map((name) => ({ name, source: `src/${name}.js`, tests: [`test/${name}.test.js`] }));
-  // Which writers the repository itself uses must not change what a test does.
+  // Which writers and models the repository itself uses must not change what a test does.
   delete config.ladder;
-  delete config.models.writerStrong;
+  delete config.witness;
+  config.models = { triage: "google:gemini-3.5-flash", writer: "google:gemini-3.5-flash" };
   // Nor must the free space of the machine that runs the tests.
   config.disk = { minFreeMb: 2, stopFreeMb: 1 };
   writeFileSync(path.join(dir, "graveyard.config.json"), JSON.stringify(config));

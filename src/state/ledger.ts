@@ -31,6 +31,8 @@ export interface MutantEntry {
   attempts: number;
   costUsd: number;
   witness?: unknown;
+  /** Probe cases run on both versions; with no witness, they found no difference. */
+  probeCases?: number;
   /** The key holds only a hash of the replacement, so a retry needs the mutant itself. */
   mutant: Mutant;
 }

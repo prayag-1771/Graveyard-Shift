@@ -186,7 +186,7 @@ test("a SIGKILL during verify resumes at verify, with no second triage and one c
   assert.equal(code, 0);
 
   const log = readFileSync(path.join(nightDir, "night-shift.log"), "utf8");
-  assert.match(log, /picked up again from step 5 of 6 \(verify\) for math ArithmeticOperator at L1/);
+  assert.match(log, /picked up again from step 6 of 8 \(verify\) for math ArithmeticOperator at L1/);
   const models = readFileSync(path.join(dir, "models.txt"), "utf8").trim().split("\n");
   assert.equal(models.filter((id) => id === "triage-model").length, 1);
   // The writer's two calls, both before the kill.

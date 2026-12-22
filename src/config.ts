@@ -56,6 +56,8 @@ export interface ModelsConfig {
   triage: ModelChoice;
   writer: ModelChoice;
   writerStrong?: ModelChoice;
+  /** Absent means no witness search. */
+  prober?: ModelChoice;
   /** By "provider:model". Without a price a model's spend cannot be counted in USD. */
   prices?: Record<string, ModelPrice>;
 }
@@ -75,7 +77,17 @@ export interface DiskConfig {
 
 export const DISK_DEFAULTS: DiskConfig = { minFreeMb: 1024, stopFreeMb: 256 };
 
+export interface WitnessConfig {
+  rounds: number;
+  /** The limit for one probe run. */
+  timeoutMs: number;
+}
+
+export const WITNESS_DEFAULTS: WitnessConfig = { rounds: 3, timeoutMs: 120_000 };
+
 export interface GraveyardConfig {
+  /** Absent means WITNESS_DEFAULTS. */
+  witness?: WitnessConfig;
   /** Absent means DISK_DEFAULTS. */
   disk?: DiskConfig;
   target: TargetConfig;
@@ -306,7 +318,7 @@ export function validateConfig(raw: unknown, source = "graveyard.config.json"): 
   const stryker = v.object(raw.stryker, "stryker");
   const models = v.object(raw.models, "models");
   const github = v.object(raw.github, "github");
-  const model = (name: "triage" | "writer" | "writerStrong"): ModelChoice => {
+  const model = (name: "triage" | "writer" | "writerStrong" | "prober"): ModelChoice => {
     const one = (value: unknown, field: string) => {
       if (value !== "tirion") return v.matching(value, field, /^[\w-]+:\S+$/, 'a "provider:model" string');
       if (name !== "triage") v.errors.push(`${field}: "tirion" is allowed only in models.triage`);
@@ -339,6 +351,14 @@ export function validateConfig(raw: unknown, source = "graveyard.config.json"): 
   }
   if (models.writerStrong !== undefined || config.ladder?.includes("omega:writerStrong")) {
     config.models.writerStrong = model("writerStrong");
+  }
+  if (models.prober !== undefined) config.models.prober = model("prober");
+  if (raw.witness !== undefined) {
+    const { rounds = WITNESS_DEFAULTS.rounds, timeoutMs = WITNESS_DEFAULTS.timeoutMs } = v.object(raw.witness, "witness");
+    config.witness = {
+      rounds: v.positiveInteger(rounds, "witness.rounds"),
+      timeoutMs: v.positiveInteger(timeoutMs, "witness.timeoutMs"),
+    };
   }
   if (raw.ledger !== undefined) {
     const { retryDeadAfterDays = 7 } = v.object(raw.ledger, "ledger");

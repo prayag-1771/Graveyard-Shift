@@ -26,7 +26,7 @@ export function triageAgent(model: string): OmegaAgent {
 }
 
 /** The reply without the ``` fence some models put around JSON. Plain string checks: linear time. */
-function unfence(text: string): string {
+export function unfence(text: string): string {
   const trimmed = text.trim();
   if (!trimmed.startsWith("```") || !trimmed.endsWith("```")) return trimmed;
   const body = trimmed.slice(3, -3);

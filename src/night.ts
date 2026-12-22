@@ -31,6 +31,8 @@ import { unitHashes, type UnitHashes } from "./state/hashes.ts";
 import { ledgerPath, openLedger, type Ledger, type MutantEntry, type UnitScan } from "./state/ledger.ts";
 import { runCommand } from "./tools/exec.ts";
 import { checkoutBranch, git, trailerValues } from "./tools/git.ts";
+import { restoreLeftovers } from "./tools/mutantPatch.ts";
+import { readEvidence } from "./tools/probe.ts";
 import { createTracing } from "./tracing.ts";
 import { prioritize, rankBySonar, SonarClient, type FileMeasures, type Priority } from "./tools/sonar.ts";
 import { mutantKey, type Mutant, type Score } from "./tools/stryker.ts";
@@ -349,7 +351,9 @@ function recordMutant(
   const key = mutantKey(mutant);
   const at = new Date(now).toISOString();
   const { writer, costUsd } = readWriterRecord(nightDir, key);
-  ledger.append({ type: "mutant", key, night, at, ...outcome, ...(writer && { writer }), costUsd, mutant });
+  const { witness, cases } = readEvidence(nightDir, key);
+  const evidence = { ...(witness && { witness }), ...(cases && { probeCases: cases }) };
+  ledger.append({ type: "mutant", key, night, at, ...outcome, ...(writer && { writer }), costUsd, ...evidence, mutant });
 }
 
 /** Enters what a finished job found into the ledger. */
@@ -597,6 +601,10 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
 
   try {
     let stoppedByDisk = false;
+    // Before anything reads the target: a killed probe may have left a mutant in it.
+    for (const file of await restoreLeftovers(runsDir, context.targetDir)) {
+      log.log("system", `restored ${file}, left patched by a process that was stopped`);
+    }
     await (options.prepare ?? prepareTarget)(context);
     if (queue.size() > 0) await reclaimStaleLeases(context, now, signal);
     if (!signal?.aborted) {
