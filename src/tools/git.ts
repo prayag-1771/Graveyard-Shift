@@ -1,5 +1,5 @@
 // The git operations the crew needs. File paths are relative to the repository root.
-import { rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { runCommand } from "./exec.ts";
 
@@ -87,9 +87,23 @@ export async function commitFile(repo: string, file: string, message: string): P
   return (await git(repo, ["rev-parse", "HEAD"])).trim();
 }
 
-/** The newest commit on HEAD whose message has this exact line, e.g. "Mutant-Id: <key>". */
-export async function findCommitByTrailer(repo: string, trailer: string): Promise<string | undefined> {
-  const log = await git(repo, ["log", "-z", "--fixed-strings", `--grep=${trailer}`, "--format=%H%n%B"]);
+/** Lists the pattern in .git/info/exclude, which all worktrees share. */
+export async function excludeFromGit(repo: string, pattern: string): Promise<void> {
+  const file = path.resolve(repo, (await git(repo, ["rev-parse", "--git-path", "info/exclude"])).trim());
+  // No await from here: two workers cannot both add the line.
+  const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+  if (text.split(/\r?\n/).includes(pattern)) return;
+  mkdirSync(path.dirname(file), { recursive: true });
+  appendFileSync(file, `${text === "" || text.endsWith("\n") ? "" : "\n"}${pattern}\n`);
+}
+
+/**
+ * The newest commit whose message has this exact line, e.g. "Mutant-Id: <key>", in the history of
+ * `refs` (default HEAD).
+ */
+export async function findCommitByTrailer(repo: string, trailer: string, ...refs: string[]): Promise<string | undefined> {
+  const args = ["log", "-z", "--fixed-strings", `--grep=${trailer}`, "--format=%H%n%B", ...refs, "--"];
+  const log = await git(repo, args);
   for (const record of log.split("\0")) {
     const [hash, ...message] = record.split(/\r?\n/);
     if (message.some((line) => line.trimEnd() === trailer)) return hash;

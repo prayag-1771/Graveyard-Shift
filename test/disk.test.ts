@@ -17,6 +17,7 @@ import { writeMorningReport } from "../src/report/morningReport.ts";
 import { runUnit } from "../src/tools/stryker.ts";
 import { makeTarget, mutant, triageModel, unit, writerModel } from "./fixtures/kill-project.ts";
 import { makeProject, projectConfig } from "./fixtures/night-project.ts";
+import { allJobs } from "./fixtures/night-project.ts";
 
 const faked = (freeMb: () => number): Statfs => async () => ({ bavail: freeMb(), bsize: 1024 * 1024 });
 
@@ -92,7 +93,7 @@ async function dropDuringNight(t: TestContext, after: number) {
   });
   const nightDir = path.join(dir, "runs", listNights(path.join(dir, "runs"))[0]!);
   const read = (file: string) => readFileSync(path.join(nightDir, file), "utf8");
-  const kills = countJobs(openQueue(nightDir))["kill-mutant"];
+  const kills = countJobs(allJobs(nightDir))["kill-mutant"];
   return { result, ran, nightDir, read, kills };
 }
 

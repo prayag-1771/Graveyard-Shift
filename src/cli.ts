@@ -12,7 +12,7 @@ import { mutateUnitJob } from "./jobs/mutateUnit.ts";
 import { safeText } from "./log.ts";
 import { rescoreUnitJob } from "./jobs/rescoreUnit.ts";
 import { listNights, moneySpent, rankUnits, readJson, runNight } from "./night.ts";
-import { countJobs, holderPid, jobLabel, openQueue, unitOf } from "./queue.ts";
+import { countJobs, holderPid, jobLabel, readQueueItems, unitOf } from "./queue.ts";
 import { writeMorningReport } from "./report/morningReport.ts";
 import { setupFork } from "./setupFork.ts";
 import { LEDGER_NAME, LEDGER_NAME_RULE, ledgerPath } from "./state/ledger.ts";
@@ -162,17 +162,15 @@ async function status(rootDir: string, values: Record<string, unknown>, output: 
     return;
   }
   const nightDir = path.join(runsDir, chosen);
-  const queue = openQueue(nightDir);
-  const items = queue.list().filter((item) => !units || units.includes(unitOf(item).name));
+  const items = readQueueItems(nightDir).filter((item) => !units || units.includes(unitOf(item).name));
   const lines = [`Night ${chosen}`];
-  for (const [kind, states] of Object.entries(countJobs({ ...queue, list: () => items }))) {
+  for (const [kind, states] of Object.entries(countJobs({ list: () => items }))) {
     lines.push(`  ${kind.padEnd(13)} ${Object.entries(states).map(([state, n]) => `${n} ${state}`).join(", ")}`);
   }
   const current = items.filter((item) => item.state === "leased").map((item) => {
     const stale = item.leaseExpiresAt! < Date.now() ? ", stale" : "";
     return `${jobLabel(item)} (pid ${holderPid(item)}${stale})`;
   });
-  queue.close?.();
   lines.push(`Current job: ${current.join(", ") || "none"}`);
   lines.push(`Money spent: $${moneySpent(nightDir).toFixed(2)} of $${config.budgetUsd.toFixed(2)}`);
   lines.push(...space);

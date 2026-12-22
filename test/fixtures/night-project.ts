@@ -4,6 +4,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { loadConfig, type LoadedConfig } from "../../src/config.ts";
 import type { JobHandler } from "../../src/night.ts";
+import { readQueueItems } from "../../src/queue.ts";
+
+/** The jobs of every queue of a night: the main one and each worker's. */
+export const allJobs = (nightDir: string) => ({
+  list: ({ kind }: { kind?: string } = {}) => readQueueItems(nightDir).filter((item) => !kind || item.kind === kind),
+});
 
 export function makeProject(unitNames: string[]): string {
   const dir = mkdtempSync(path.join(tmpdir(), "graveyard-night-"));

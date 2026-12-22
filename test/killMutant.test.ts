@@ -28,6 +28,7 @@ import {
   writerModel,
 } from "./fixtures/kill-project.ts";
 import { projectConfig } from "./fixtures/night-project.ts";
+import { allJobs } from "./fixtures/night-project.ts";
 
 const key = mutantKey(mutant);
 
@@ -192,8 +193,10 @@ test("a SIGKILL during verify resumes at verify, with no second triage and one c
   assert.equal(models.filter((id) => id === "triage-model").length, 1);
   // The writer's two calls, both before the kill.
   assert.equal(models.filter((id) => id === "writer-model").length, 2);
-  assert.equal((await commits()).length, 2);
-  assert.equal(openQueue(nightDir).list({ kind: "kill-mutant" })[0]!.state, "done");
+  // The first commit, the test's and the merge of the worker's branch.
+  assert.equal((await commits()).length, 3);
+  assert.equal((await commits()).filter((message) => message.includes("Mutant-Id: ")).length, 1);
+  assert.equal(allJobs(nightDir).list({ kind: "kill-mutant" })[0]!.state, "done");
 });
 
 test("invalid triage output counts as killable", () => {

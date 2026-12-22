@@ -6,7 +6,7 @@ import type { JsonObject, TraceSink } from "@future-agi/omega-core";
 import type { LeasedWork, WorkQueue, WorkQueueItem } from "@future-agi/omega-core/harness-os-process-queue";
 import { readWriterRecord } from "./agents/ladder.ts";
 import { DeferredError } from "./agents/rateLimit.ts";
-import { secretValues, selectUnits, type LoadedConfig, type UnitConfig } from "./config.ts";
+import { DEFAULT_WORKERS, secretValues, selectUnits, type LoadedConfig, type UnitConfig } from "./config.ts";
 import { checkDisk, DiskError, fullMessage, lowMessage, type Statfs } from "./disk.ts";
 import { createNightLog, formatTime, type NightLog } from "./log.ts";
 import type { Scores } from "./jobs/mutateUnit.ts";
@@ -21,7 +21,6 @@ import {
   jobLabel,
   leaseNext,
   mutantOf,
-  openQueue,
   startHeartbeat,
   unitOf,
   type JobKind,
@@ -37,6 +36,15 @@ import { createTracing } from "./tracing.ts";
 import { prioritize, rankBySonar, SonarClient, type FileMeasures, type Priority } from "./tools/sonar.ts";
 import { mutantKey, type Mutant, type Score } from "./tools/stryker.ts";
 import { buildTestCommand } from "./tools/testRunner.ts";
+import {
+  inShard,
+  MERGE_EVERY_MS,
+  mergeWorkers,
+  openQueues,
+  recoverTarget,
+  setupWorktrees,
+  type NightQueues,
+} from "./workers.ts";
 
 const WRAP_UP_MS = 45 * 60_000;
 const RETRY_MS = 60_000;
@@ -65,6 +73,10 @@ export interface NightContext {
   trace?: TraceSink;
   /** What earlier nights found out. */
   ledger?: Ledger;
+  /** The worker a kill-mutant job runs on; targetDir is then its worktree. */
+  worker?: number;
+  /** The branch the worker branches are merged into. */
+  nightBranch?: string;
 }
 
 /** What it returns is kept on the done job as its result. Throwing fails the attempt. */
@@ -139,6 +151,8 @@ function localDate(time: number): string {
 interface NightState {
   startedAt: number;
   finishedAt?: number;
+  /** Kept for the night: its queues and worktrees are one per worker. */
+  workers?: number;
 }
 
 /** The nights under runs/, oldest first. */
@@ -153,20 +167,28 @@ export function listNights(runsDir: string): string[] {
  * The latest night is resumed while it is unfinished and its end time has not come, so a
  * restart after midnight stays in the same night. Otherwise the night is today's.
  */
-function openNight(runsDir: string, until: string, now: number, name?: string): { night: string; state: NightState } {
+function openNight(
+  runsDir: string,
+  until: string,
+  now: number,
+  workers: number,
+  name?: string,
+): { night: string; state: NightState & { workers: number }; resumed: boolean } {
   // Named nights are not listed, so a run without a name never resumes one.
   const latest = name ?? listNights(runsDir).at(-1);
   if (latest !== undefined) {
     const state = readJson<NightState>(path.join(runsDir, latest, "night.json"));
     if (state && state.finishedAt === undefined && now < nextOccurrence(state.startedAt, until)) {
-      return { night: latest, state };
+      const kept = { ...state, workers: state.workers ?? workers };
+      writeJson(path.join(runsDir, latest, "night.json"), kept);
+      return { night: latest, state: kept, resumed: true };
     }
   }
   const night = name ?? localDate(now);
-  const state: NightState = { startedAt: now };
+  const state = { startedAt: now, workers };
   mkdirSync(path.join(runsDir, night), { recursive: true });
   writeJson(path.join(runsDir, night, "night.json"), state);
-  return { night, state };
+  return { night, state, resumed: false };
 }
 
 /** Step 1: clone or update the target, check out the night branch and install. */
@@ -395,7 +417,12 @@ function logExpired(context: NightContext, expired: readonly WorkQueueItem[], no
 }
 
 /** After a restart: says what was found and waits for the dead process's leases to run out. */
-async function reclaimStaleLeases(context: NightContext, now: () => number, signal?: AbortSignal): Promise<void> {
+async function reclaimStaleLeases(
+  context: NightContext,
+  queues: WorkQueue[],
+  now: () => number,
+  signal?: AbortSignal,
+): Promise<void> {
   const { queue, log } = context;
   const total = (state: string) => queue.list().filter((item) => item.state === state).length;
   const stale = queue.list({ state: "leased" });
@@ -413,10 +440,12 @@ async function reclaimStaleLeases(context: NightContext, now: () => number, sign
   await pause(expiry - now() + 50, signal);
   if (signal?.aborted) return;
   // A lease that was renewed meanwhile belongs to a process that is still running.
-  queue.refresh();
-  const alive = stale.find((item) => (queue.get(item.id)?.leaseExpiresAt ?? 0) > item.leaseExpiresAt!);
+  for (const each of queues) each.refresh();
+  const alive = stale.find((item) =>
+    queues.some((each) => (each.get(item.id)?.leaseExpiresAt ?? 0) > item.leaseExpiresAt!),
+  );
   if (alive) throw new Error(`Another night is running (pid ${holderPid(alive)})`);
-  logExpired(context, queue.expireLeases(), now());
+  for (const each of queues) logExpired(context, each.expireLeases(), now());
 }
 
 async function pause(ms: number, signal?: AbortSignal): Promise<void> {
@@ -429,13 +458,15 @@ async function pause(ms: number, signal?: AbortSignal): Promise<void> {
 
 async function runJob(
   job: LeasedWork,
+  /** The one the job was leased from. */
+  queue: WorkQueue,
   handler: JobHandler,
   context: NightContext,
   options: NightOptions,
   /** When each model's rate limit or outage was last logged. */
   deferLogged: Map<string, number>,
 ) {
-  const { queue, log } = context;
+  const { log } = context;
   const { item, leaseId } = job;
   const label = jobLabel(item);
   const agent = item.kind === "kill-mutant" ? "hunter" : "mutator";
@@ -494,12 +525,48 @@ async function runJob(
   }
 }
 
-/** Step 3: one job at a time until nothing is left that may run. */
+/** The supervisor or one worker: each runs one job at a time, all of them side by side. */
+interface Lane {
+  context: NightContext;
+  kinds: readonly JobKind[];
+  sources: { queue: WorkQueue; accepts: (item: WorkQueueItem) => boolean }[];
+  /** The running job, and the queue it was leased from. */
+  job?: Promise<void>;
+  held?: WorkQueue;
+}
+
+/** The supervisor takes the main queue; worker n takes its own, in its own worktree. */
+function makeLanes(
+  context: NightContext,
+  queues: NightQueues,
+  dirs: string[],
+  selected: (item: WorkQueueItem) => boolean,
+): Lane[] {
+  const supervisor: Lane = {
+    context,
+    kinds: ["mutate-unit", "rescore-unit"],
+    sources: [{ queue: queues.main, accepts: selected }],
+  };
+  const workers = dirs.map((targetDir, worker): Lane => ({
+    context: { ...context, targetDir, worker },
+    kinds: ["kill-mutant"],
+    sources: [
+      { queue: queues.shards[worker]!, accepts: selected },
+      { queue: queues.main, accepts: (item) => selected(item) && inShard(item, worker, dirs.length) },
+    ],
+  }));
+  return [supervisor, ...workers];
+}
+
+/** Step 3: until nothing is left that may run. */
 async function drain(
   context: NightContext,
   options: NightOptions,
   deadline: number,
   selected: (item: WorkQueueItem) => boolean,
+  queues: NightQueues,
+  lanes: Lane[],
+  merge: () => Promise<void>,
 ): Promise<"disk full" | void> {
   const { queue, log, nightDir } = context;
   const now = options.now ?? Date.now;
@@ -510,8 +577,11 @@ async function drain(
   let rescoresQueued = false;
   let waitLogged = false;
   const deferLogged = new Map<string, number>();
+  let mergedAt = now();
+  const supervisor = lanes[0]!;
 
-  while (!options.signal?.aborted) {
+  try {
+    while (!options.signal?.aborted) {
     // Checked before anything more is written to the queue.
     const disk = await checkDisk(context.config, options.statfs);
     if (disk.level === "full") {
@@ -524,7 +594,15 @@ async function drain(
       wrappingUp = true;
       log.log("system", lowMessage(disk));
     }
-    logExpired(context, queue.expireLeases(), now());
+    // Not a queue with a running job: its heartbeat looks after that lease.
+    for (const each of queues.all.filter((q) => !lanes.some((lane) => lane.held === q))) {
+      logExpired(context, each.expireLeases(), now());
+    }
+    // Between the supervisor's jobs, so that nothing else is using the night branch's files.
+    if (!supervisor.job && now() - mergedAt >= MERGE_EVERY_MS) {
+      await merge();
+      mergedAt = now();
+    }
 
     const spent = moneySpent(nightDir);
     if (!wrappingUp && (spent >= budget || now() >= wrapUpAt)) {
@@ -533,32 +611,66 @@ async function drain(
       log.log("system", `no more kill-mutant jobs: ${reason}`);
     }
     // Once wrapping up, only the rescoring of committed units is still worth starting.
-    const kinds = (wrappingUp ? (["rescore-unit"] as const) : JOB_KINDS).filter((kind) => options.handlers[kind]);
+    const allowed = (lane: Lane) =>
+      lane.kinds.filter((kind) => options.handlers[kind] && (!wrappingUp || kind === "rescore-unit"));
 
-    const job = leaseNext(queue, kinds, now(), selected);
-    if (job) {
-      waitLogged = false;
-      await runJob(job, options.handlers[job.item.kind as JobKind]!, context, options, deferLogged);
+    for (const lane of lanes.filter((each) => !each.job)) {
+      for (const source of lane.sources) {
+        const job = leaseNext(source.queue, allowed(lane), now(), source.accepts);
+        if (!job) continue;
+        waitLogged = false;
+        const handler = options.handlers[job.item.kind as JobKind]!;
+        lane.held = source.queue;
+        lane.job = runJob(job, source.queue, handler, lane.context, options, deferLogged).finally(() => {
+          lane.job = undefined;
+          lane.held = undefined;
+        });
+        break;
+      }
+    }
+
+    const running = lanes.flatMap((lane) => (lane.job ? [lane.job] : []));
+    const pending = lanes
+      .filter((lane) => !lane.job)
+      .flatMap((lane) =>
+        lane.sources.flatMap((source) =>
+          source.queue
+            .list()
+            .filter((item) => item.state === "queued" || item.state === "leased")
+            .filter((item) => allowed(lane).some((kind) => kind === item.kind) && source.accepts(item)),
+        ),
+      );
+
+    if (running.length === 0 && pending.length === 0) {
+      // The rescoring runs on the night branch, so the workers' tests must be on it.
+      await merge();
+      if (rescoresQueued) return;
+      rescoresQueued = true;
+      for (const item of queue.list({ state: "done", kind: "kill-mutant" })) {
+        if (item.result?.commit && selected(item)) enqueueRescoreUnit(queue, unitOf(item));
+      }
       continue;
     }
 
-    const pending = queue
-      .list()
-      .filter((item) => (item.state === "queued" || item.state === "leased") && kinds.some((kind) => kind === item.kind))
-      .filter(selected);
-    if (pending.length > 0) {
-      const wake = Math.min(...pending.map((item) => (item.leaseExpiresAt ?? item.notBefore ?? 0) + 50));
-      if (!waitLogged) log.log("system", `waiting until ${formatTime(new Date(wake))} for ${pending.length} job(s)`);
+    const wake = Math.min(...pending.map((item) => (item.leaseExpiresAt ?? item.notBefore ?? 0) + 50));
+    if (running.length === 0 && !waitLogged) {
+      log.log("system", `waiting until ${formatTime(new Date(wake))} for ${pending.length} job(s)`);
       waitLogged = true;
-      await pause((wrappingUp ? wake : Math.min(wake, wrapUpAt)) - now(), options.signal);
-      continue;
     }
-
-    if (rescoresQueued) return;
-    rescoresQueued = true;
-    for (const item of queue.list({ state: "done", kind: "kill-mutant" })) {
-      if (item.result?.commit && selected(item)) enqueueRescoreUnit(queue, unitOf(item));
+    const next = Math.min(
+      wake,
+      wrappingUp ? Infinity : wrapUpAt,
+      supervisor.job ? Infinity : mergedAt + MERGE_EVERY_MS,
+    );
+    const timer = new AbortController();
+    const stop = options.signal ? AbortSignal.any([timer.signal, options.signal]) : timer.signal;
+    // Until a job ends or it is time to look again.
+    const waits = next === Infinity ? running : [...running, pause(next - now(), stop)];
+    await Promise.race(waits).finally(() => timer.abort());
     }
+  } finally {
+    // However the loop ends, the running jobs finish their step before the queues are closed.
+    await Promise.allSettled(lanes.flatMap((lane) => (lane.job ? [lane.job] : [])));
   }
 }
 
@@ -574,18 +686,21 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
   // Before the night's folder is made: nothing is written to a disk that is too full.
   const disk = await checkDisk(config, options.statfs);
   if (disk.level !== "ok") throw new DiskError(fullMessage(disk));
-  const { night, state } = openNight(runsDir, until, now(), options.night);
+  const { night, state, resumed } = openNight(runsDir, until, now(), config.workers ?? DEFAULT_WORKERS, options.night);
+  const { workers } = state;
   const nightDir = path.join(runsDir, night);
   const log = createNightLog(nightDir, {
     now: () => new Date(now()),
     secrets: secretValues(config.env),
     echo: options.echo,
   });
-  const queue = openQueue(nightDir, { leaseMs: options.leaseMs, now: options.now });
+  const queues = openQueues(nightDir, workers, { leaseMs: options.leaseMs, now: options.now });
+  const queue = queues.view;
+  const branch = { prefix: config.target.nightBranchPrefix, name: night };
   const tracing = createTracing(nightDir, config, log);
   const context: NightContext = {
     trace: tracing.sink,
-    config,
+    config: { ...config, workers },
     night,
     nightDir,
     targetDir: path.resolve(config.rootDir, config.target.dir),
@@ -601,16 +716,24 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
 
   try {
     let stoppedByDisk = false;
+    // First, as it stops here when another process is running this night.
+    if (queue.size() > 0) await reclaimStaleLeases(context, queues.all, now, signal);
+    if (resumed && !signal?.aborted) await recoverTarget(context.targetDir, `${branch.prefix}${night}`, workers);
     // Before anything reads the target: a killed probe may have left a mutant in it.
     for (const file of await restoreLeftovers(runsDir, context.targetDir)) {
       log.log("system", `restored ${file}, left patched by a process that was stopped`);
     }
     await (options.prepare ?? prepareTarget)(context);
-    if (queue.size() > 0) await reclaimStaleLeases(context, now, signal);
     if (!signal?.aborted) {
+      const { nightBranch, dirs } = await setupWorktrees(context.targetDir, branch, workers);
+      context.nightBranch = nightBranch;
       // Also completes a queue that a kill left only partly seeded.
-      await seedQueue({ ...context, config: chosen }, now());
-      stoppedByDisk = (await drain(context, options, nextOccurrence(state.startedAt, until), selected)) === "disk full";
+      await seedQueue({ ...context, config: { ...chosen, workers } }, now());
+      const unmerged = new Set<number>();
+      const merge = () => mergeWorkers(context.targetDir, branch, workers, log, unmerged);
+      const lanes = makeLanes(context, queues, dirs, selected);
+      const end = nextOccurrence(state.startedAt, until);
+      stoppedByDisk = (await drain(context, options, end, selected, queues, lanes, merge)) === "disk full";
     }
     if (signal?.aborted) {
       log.log("system", "process stopped");

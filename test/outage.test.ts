@@ -14,6 +14,7 @@ import { enqueueKillMutant, openQueue } from "../src/queue.ts";
 import { mutantKey } from "../src/tools/stryker.ts";
 import { goodTest, graveyardFile, makeTarget, mutant, triageModel, triageReply, unit } from "./fixtures/kill-project.ts";
 import { projectConfig } from "./fixtures/night-project.ts";
+import { allJobs } from "./fixtures/night-project.ts";
 
 const busy = () => new Error("503 UNAVAILABLE: This model is currently experiencing high demand");
 const write = { content: "", toolCalls: [{ id: "w", name: "write_graveyard_test", arguments: { code: goodTest } }] };
@@ -188,7 +189,7 @@ test("a 503 in the night defers the job without using an attempt and is logged o
   });
 
   const nightDir = path.join(dir, "runs", listNights(path.join(dir, "runs"))[0]!);
-  const [item] = openQueue(nightDir).list({ kind: "kill-mutant" });
+  const [item] = allJobs(nightDir).list({ kind: "kill-mutant" });
   assert.equal(item!.state, "done");
   assert.equal(item!.attempts, 0);
   assert.equal(writer.calls, 4);

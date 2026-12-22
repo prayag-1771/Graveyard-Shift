@@ -7,11 +7,12 @@ import { readModelUse } from "../agents/quota.ts";
 import { secretValues, type LoadedConfig } from "../config.ts";
 import { DISK_LOW } from "../disk.ts";
 import { readEvidence } from "../tools/probe.ts";
+import { MERGE_FAILED } from "../workers.ts";
 import { graveyardPath, keyHash, STEPS } from "../jobs/killMutant.ts";
 import type { Scores } from "../jobs/mutateUnit.ts";
 import { formatTime } from "../log.ts";
 import { moneySpent, readJson } from "../night.ts";
-import { jobLabel, mutantOf, openQueue, unitOf } from "../queue.ts";
+import { jobLabel, mutantOf, readQueueItems, unitOf } from "../queue.ts";
 import type { FileMeasures } from "../tools/sonar.ts";
 import { commandLine, type Score } from "../tools/stryker.ts";
 
@@ -113,14 +114,6 @@ function unfinished(nightDir: string, items: readonly WorkQueueItem[]): string[]
     });
 }
 
-function readItems(nightDir: string): readonly WorkQueueItem[] {
-  if (!existsSync(path.join(nightDir, "queue.jsonl"))) return [];
-  const queue = openQueue(nightDir);
-  const items = queue.list();
-  queue.close?.();
-  return items;
-}
-
 /** Kills and cost per writer. A mutant's whole cost goes to the last writer that tried it. */
 function writerLines(nightDir: string, kills: readonly WorkQueueItem[]): string[] {
   const writers = new Map<string, { killed: number; costUsd: number }>();
@@ -151,7 +144,7 @@ function modelLines(nightDir: string): string[] {
 
 function blocks(nightDir: string, config: LoadedConfig): Block[] {
   const night = path.basename(nightDir);
-  const items = readItems(nightDir);
+  const items = readQueueItems(nightDir);
   const scores = readJson<Scores>(path.join(nightDir, "scores.json")) ?? {};
   const outcome = readJson<Outcome>(path.join(nightDir, "outcome.json"));
   const measures = readJson<Record<string, FileMeasures>>(path.join(nightDir, "sonar.json"));
@@ -263,6 +256,12 @@ function blocks(nightDir: string, config: LoadedConfig): Block[] {
       { kind: "text", text: "Dead jobs (gave up)" },
       { kind: "list", items: dead.map((item) => `${jobLabel(item)}: ${shorten(item.lastError ?? "no error recorded")}`) },
     );
+  }
+  // A restart tries the merge again and logs it again: one line per message is enough.
+  const unmerged = [...new Set(readEvents(nightDir).map((event) => event.message).filter((m) => m.startsWith(MERGE_FAILED)))];
+  if (unmerged.length > 0) {
+    needs.push({ kind: "text", text: "Worker branches not merged (their tests are not in the pull request)" });
+    needs.push({ kind: "list", items: unmerged });
   }
   const lowDisk = readEvents(nightDir).findLast((event) => event.message.startsWith(DISK_LOW));
   if (lowDisk) {

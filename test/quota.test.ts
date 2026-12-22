@@ -20,6 +20,7 @@ import { ledgerPath, openLedger } from "../src/state/ledger.ts";
 import { mutantKey } from "../src/tools/stryker.ts";
 import { goodTest, makeTarget, mutant, triageReply, unit } from "./fixtures/kill-project.ts";
 import { projectConfig } from "./fixtures/night-project.ts";
+import { allJobs } from "./fixtures/night-project.ts";
 
 const START = new Date(2026, 11, 23, 1, 0).getTime();
 
@@ -209,7 +210,7 @@ test("with nothing free triage is skipped, and a mutant no writer kills is dead,
     retryMs: 1,
   });
   const nightDir = path.join(dir, "runs", listNights(path.join(dir, "runs"))[0]!);
-  assert.equal(openQueue(nightDir).list({ kind: "kill-mutant" })[0]!.state, "dead");
+  assert.equal(allJobs(nightDir).list({ kind: "kill-mutant" })[0]!.state, "dead");
   assert.equal(openLedger(ledgerPath(dir, "dayjs")).mutant(mutantKey(mutant))?.verdict, "dead");
   assert.equal(triage.calls, 1);
   const log = readFileSync(path.join(nightDir, "night-shift.log"), "utf8");

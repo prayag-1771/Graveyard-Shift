@@ -81,6 +81,10 @@ export class ModelQuota {
   useUp(model: string, until: number, what: "daily quota" | "allowance", role: string, roleModels: string[]): void {
     const now = this.now();
     this.usedUp.set(model, until);
+    // The file is shared: what another worker recorded is kept. No await, so nothing comes between.
+    for (const [name, other] of Object.entries(readJson<Record<string, number>>(quotaFile(this.nightDir)) ?? {})) {
+      this.usedUp.set(name, Math.max(other, this.usedUp.get(name) ?? 0));
+    }
     writeJson(quotaFile(this.nightDir), Object.fromEntries(this.usedUp));
     appendFileSync(callsFile(this.nightDir), `${JSON.stringify({ model, usedUpAt: now, until })}\n`);
     if (this.logged.has(model)) return;

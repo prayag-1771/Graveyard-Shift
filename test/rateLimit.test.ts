@@ -10,6 +10,7 @@ import { listNights, runNight } from "../src/night.ts";
 import { enqueueKillMutant, openQueue } from "../src/queue.ts";
 import { goodTest, makeTarget, mutant, triageReply, unit } from "./fixtures/kill-project.ts";
 import { projectConfig } from "./fixtures/night-project.ts";
+import { allJobs } from "./fixtures/night-project.ts";
 
 const limit = () => new Error('429 RESOURCE_EXHAUSTED {"retryDelay": "0.2s"}');
 
@@ -32,7 +33,7 @@ test("a rate limit defers the job without using an attempt, and is logged once a
     prepare: async () => {},
   });
 
-  const [item] = openQueue(nightDirs()).list({ kind: "kill-mutant" });
+  const [item] = allJobs(nightDirs()).list({ kind: "kill-mutant" });
   assert.equal(item!.state, "done");
   assert.equal(item!.attempts, 0);
   // With no other model for triage it is skipped, not waited for, and not asked again.

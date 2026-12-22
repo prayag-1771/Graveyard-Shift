@@ -87,7 +87,11 @@ export interface WitnessConfig {
 
 export const WITNESS_DEFAULTS: WitnessConfig = { rounds: 3, timeoutMs: 120_000 };
 
+export const DEFAULT_WORKERS = 2;
+
 export interface GraveyardConfig {
+  /** Parallel workers; absent means DEFAULT_WORKERS. */
+  workers?: number;
   /** Absent means WITNESS_DEFAULTS. */
   witness?: WitnessConfig;
   /** Absent means DISK_DEFAULTS. */
@@ -363,6 +367,7 @@ export function validateConfig(raw: unknown, source = "graveyard.config.json"): 
       timeoutMs: v.positiveInteger(timeoutMs, "witness.timeoutMs"),
     };
   }
+  if (raw.workers !== undefined) config.workers = v.positiveInteger(raw.workers, "workers");
   if (raw.ledger !== undefined) {
     const { retryDeadAfterDays = 7 } = v.object(raw.ledger, "ledger");
     config.ledger = { retryDeadAfterDays: v.positive(retryDeadAfterDays, "ledger.retryDeadAfterDays") };

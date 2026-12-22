@@ -1,4 +1,5 @@
 // The night's work queue: a thin wrapper over Omega's durable queue. See SPEC.md section 6.
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import {
   createWorkQueue,
@@ -17,12 +18,30 @@ export const HEARTBEAT_MS = 10_000;
 export const JOB_KINDS = ["mutate-unit", "kill-mutant", "rescore-unit"] as const;
 export type JobKind = (typeof JOB_KINDS)[number];
 
-export function openQueue(nightDir: string, options: { leaseMs?: number; now?: () => number } = {}): WorkQueue {
+export function openQueue(
+  nightDir: string,
+  /** With `worker`, that worker's queue of kill-mutant jobs; without, the main one. */
+  options: { leaseMs?: number; now?: () => number; worker?: number } = {},
+): WorkQueue {
   return createWorkQueue({
-    filePath: path.join(nightDir, "queue.jsonl"),
+    filePath: path.join(nightDir, options.worker === undefined ? "queue.jsonl" : `queue-w${options.worker}.jsonl`),
     leaseVisibilityMs: options.leaseMs ?? LEASE_MS,
     ...(options.now && { now: options.now }),
   });
+}
+
+/** The jobs in every queue of a night; creates no file. */
+export function readQueueItems(nightDir: string): WorkQueueItem[] {
+  if (!existsSync(nightDir)) return [];
+  return readdirSync(nightDir)
+    .map((name) => /^queue(?:-w(\d+))?\.jsonl$/.exec(name))
+    .filter((match) => match !== null)
+    .flatMap((match) => {
+      const queue = openQueue(nightDir, { ...(match[1] !== undefined && { worker: Number(match[1]) }) });
+      const items = queue.list();
+      queue.close?.();
+      return items;
+    });
 }
 
 /**
@@ -134,7 +153,7 @@ export function startHeartbeat(
 
 export type Counts = Partial<Record<JobKind, Partial<Record<WorkQueueItemState, number>>>>;
 
-export function countJobs(queue: WorkQueue): Counts {
+export function countJobs(queue: Pick<WorkQueue, "list">): Counts {
   const counts: Counts = {};
   for (const item of queue.list()) {
     const states = (counts[item.kind as JobKind] ??= {});

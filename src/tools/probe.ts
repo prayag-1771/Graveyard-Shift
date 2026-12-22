@@ -1,11 +1,11 @@
 // Runs probe cases on the original code and on the mutant, and compares them. SPEC.md section 17.
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { UnitConfig } from "../config.ts";
 import { readJson, writeJson } from "../night.ts";
-import { git } from "./git.ts";
+import { excludeFromGit } from "./git.ts";
 import { applyMutant, restoreMutant } from "./mutantPatch.ts";
 import type { Mutant } from "./stryker.ts";
 import { runTests } from "./testRunner.ts";
@@ -97,14 +97,6 @@ else __run();
 `;
 }
 
-async function exclude(targetDir: string): Promise<void> {
-  const file = path.resolve(targetDir, (await git(targetDir, ["rev-parse", "--git-path", "info/exclude"])).trim());
-  const text = existsSync(file) ? readFileSync(file, "utf8") : "";
-  if (text.split(/\r?\n/).includes(`${FOLDER}/`)) return;
-  mkdirSync(path.dirname(file), { recursive: true });
-  appendFileSync(file, `${text === "" || text.endsWith("\n") ? "" : "\n"}${FOLDER}/\n`);
-}
-
 function readResults(file: string): unknown[] | undefined {
   try {
     return readJson<unknown[]>(file);
@@ -125,6 +117,8 @@ export interface ProbeRequest {
   timeoutMs: number;
   imports: string[];
   cases: ProbeCase[];
+  /** Which worker's worktree targetDir is. */
+  worker?: number;
 }
 
 export type ProbeOutcome = { error: string } | { results: unknown[]; witness?: Witness };
@@ -136,7 +130,7 @@ export async function runProbe(request: ProbeRequest): Promise<ProbeOutcome> {
   const test = `${testDir}/${FOLDER}/${hash}.test.js`;
   const testPath = path.join(targetDir, test);
   const out = path.resolve(nightDir, "probe", `${hash}.json`);
-  await exclude(targetDir);
+  await excludeFromGit(targetDir, `${FOLDER}/`);
   mkdirSync(path.dirname(testPath), { recursive: true });
   mkdirSync(path.dirname(out), { recursive: true });
   writeFileSync(testPath, probeFile(request.imports, cases, timeoutMs));
@@ -158,12 +152,12 @@ export async function runProbe(request: ProbeRequest): Promise<ProbeOutcome> {
     const results = original.results;
     if (!original.passed || results?.length !== cases.length) return failure("original", original);
 
-    await applyMutant(targetDir, nightDir, mutant, key);
+    await applyMutant(targetDir, nightDir, mutant, key, request.worker);
     let mutated: Awaited<ReturnType<typeof run>>;
     try {
       mutated = await run();
     } finally {
-      await restoreMutant(targetDir, nightDir);
+      await restoreMutant(targetDir, nightDir, request.worker);
     }
     if (mutated.timedOut) return failure("mutated", mutated);
 

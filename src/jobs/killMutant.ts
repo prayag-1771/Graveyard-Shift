@@ -1,6 +1,6 @@
 // Job: the eight-step workflow that writes, verifies and commits a test for one mutant. SPEC.md section 7.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   AgentWorkflowRunner,
@@ -27,7 +27,7 @@ import { parseReview, reviewerAgent, type Review } from "../agents/reviewer.ts";
 import { tirionReviewer } from "../agents/tirionReviewer.ts";
 import { parseProbes, proberAgent, proberQuestion, type ProbeRound } from "../agents/prober.ts";
 import { parseTriage, triageAgent, triageTask, type Triage } from "../agents/triage.ts";
-import { modelList, WITNESS_DEFAULTS, type Rung, type UnitConfig } from "../config.ts";
+import { DEFAULT_WORKERS, modelList, WITNESS_DEFAULTS, type Rung, type UnitConfig } from "../config.ts";
 import { moneySpent, readJson, writeJson, type JobHandler, type NightContext } from "../night.ts";
 import { jobLabel, mutantOf, unitOf } from "../queue.ts";
 import { graveyardPath } from "../state/hashes.ts";
@@ -150,9 +150,9 @@ export function testNames(code: string): string[] {
   return [...code.matchAll(/\b(?:test|it)\(\s*(['"`])(graveyard: (?:\\.|(?!\1|\\).)*)\1/g)].map((match) => match[2]!);
 }
 
-async function committedText(repo: string, file: string): Promise<string> {
-  if ((await git(repo, ["ls-tree", "--name-only", "HEAD", "--", file])) === "") return "";
-  return git(repo, ["show", `HEAD:${file}`]);
+async function committedText(repo: string, file: string, ref = "HEAD"): Promise<string> {
+  if ((await git(repo, ["ls-tree", "--name-only", ref, "--", file])) === "") return "";
+  return git(repo, ["show", `${ref}:${file}`]);
 }
 
 /** A workflow step run by plain code. Its arguments are the previous step's output. */
@@ -191,14 +191,16 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
     mkdirSync(path.dirname(attemptsFile), { recursive: true });
     const failures = () => readJson<Failure[]>(attemptsFile) ?? [];
 
+    // A worker's commit is on its own branch until it is merged, so both are searched.
+    const refs = context.worker !== undefined && context.nightBranch ? ["HEAD", context.nightBranch] : [];
     // A kill between the commit and the queue's record of it must not redo the work.
-    const committed = await findCommitByTrailer(targetDir, trailer);
+    const committed = await findCommitByTrailer(targetDir, trailer, ...refs);
     if (committed) {
       rmSync(checkpointFile, { force: true });
       // The report needs what the lost result held.
       const bug = (await git(targetDir, ["log", "-1", "--format=%b", committed])).split("\n")[0]!.trim();
       const prefix = `graveyard: ${mutant.mutatorName} at L${mutant.location.start.line}`;
-      const testName = testNames(await committedText(targetDir, graveyardFile)).find(
+      const testName = testNames(await committedText(targetDir, graveyardFile, committed)).find(
         (name) => name.startsWith(prefix) && name.endsWith(bug),
       );
       const { writer } = readWriterRecord(nightDir, key);
@@ -311,7 +313,8 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
           continue;
         }
         const env = verifyEnv[0]!;
-        const outcome = await runProbe({ targetDir, nightDir, unit, mutant, key, testCommand, env, timeoutMs, ...probes });
+        const where = { targetDir, nightDir, worker: context.worker };
+        const outcome = await runProbe({ ...where, unit, mutant, key, testCommand, env, timeoutMs, ...probes });
         // A probe that Ctrl+C ended says nothing, and the step must run again.
         signal?.throwIfAborted();
         if ("error" in outcome) {
@@ -439,18 +442,23 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
 
       const dir = path.join(nightDir, "stryker");
       mkdirSync(dir, { recursive: true });
+      // One report per unit is kept, the last. A worker writes its own first: the supervisor may
+      // be scanning the unit again at the same time.
+      const report = path.join(dir, `${unit.name}.json`);
+      const reportPath = context.worker === undefined ? report : path.join(dir, `mutant-${hash}.report.json`);
       const status = await runMutant({
         targetDir,
         configPath: path.join(dir, `mutant-${hash}.config.json`),
-        // One report per unit is kept, the last.
-        reportPath: path.join(dir, `${unit.name}.json`),
+        reportPath,
         testCommand,
-        concurrency: config.stryker.concurrency,
+        // The workers verify side by side, so they share the cores.
+        concurrency: Math.max(1, Math.floor(config.stryker.concurrency / (config.workers ?? DEFAULT_WORKERS))),
         mutantTimeoutMs: config.stryker.timeoutMs,
         runTimeoutMs: config.stryker.unitTimeoutMinutes * 60_000,
         mutant,
         graveyardFile,
       });
+      if (reportPath !== report && existsSync(reportPath)) renameSync(reportPath, report);
       mkdirSync(path.dirname(verifiedFile), { recursive: true });
       writeJson(verifiedFile, { base: keyHash(before) });
       if (status !== "Killed") return fail(`Stryker reports the mutant as ${status ?? "not found"}, not Killed`);
@@ -532,7 +540,7 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
         `test(${unit.name}): kill ${mutant.mutatorName} mutant at L${mutant.location.start.line}\n\n` +
         `${verdict.bug}\n\n${verdict.note ? `${verdict.note}\n\n` : ""}${trailer}\n`;
       writeFileSync(path.join(targetDir, graveyardFile), verdict.testCode);
-      const hashOfCommit = (await findCommitByTrailer(targetDir, trailer)) ?? (await commitFile(targetDir, graveyardFile, message));
+      const hashOfCommit = (await findCommitByTrailer(targetDir, trailer, ...refs)) ?? (await commitFile(targetDir, graveyardFile, message));
       return { ...verdict, commit: hashOfCommit };
     };
 

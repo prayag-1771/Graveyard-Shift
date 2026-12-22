@@ -20,7 +20,7 @@ import {
 import { countJobs, enqueueKillMutant, enqueueMutateUnit, jobLabel, openQueue, startHeartbeat } from "../src/queue.ts";
 import { git } from "../src/tools/git.ts";
 import { parseReport, survivors } from "../src/tools/stryker.ts";
-import { calls, makeProject, projectConfig, recordingHandler } from "./fixtures/night-project.ts";
+import { allJobs, calls, makeProject, projectConfig, recordingHandler } from "./fixtures/night-project.ts";
 
 const fixtureReport = path.join(import.meta.dirname, "fixtures", "stryker-report.duration.json");
 const mutants = survivors(parseReport(readFileSync(fixtureReport, "utf8")));
@@ -101,7 +101,7 @@ test("near --until, no more kill-mutant jobs are leased, and committed units are
   });
   // Unit a ranks above b, so its mutants come before b's Stryker run, which the cut-off then holds back.
   assert.deepEqual(ran, ["a", "kill", "rescore-unit a"]);
-  assert.deepEqual(countJobs(openQueue(nightDir(dir)))["kill-mutant"], { done: 1, queued: 2 });
+  assert.deepEqual(countJobs(allJobs(nightDir(dir)))["kill-mutant"], { done: 1, queued: 2 });
   assert.match(logOf(dir), /02:15 system {3}no more kill-mutant jobs: less than 45 minutes before 03:00/);
 });
 
@@ -229,7 +229,7 @@ test("mutate-unit saves the report and score and enqueues each survivor once", a
   const scores = JSON.parse(readFileSync(path.join(nightDir(dir), "scores.json"), "utf8"));
   assert.equal(scores.duration.baseline.survived, 36);
   assert.ok(existsSync(path.join(nightDir(dir), "stryker", "duration.json")));
-  assert.deepEqual(countJobs(openQueue(nightDir(dir)))["kill-mutant"], { queued: 36 });
+  assert.deepEqual(countJobs(allJobs(nightDir(dir)))["kill-mutant"], { queued: 36 });
   assert.match(logOf(dir), /mutator {2}duration: 308 mutants, 36 survived \(score 88\.3%\)/);
   assert.match(logOf(dir), /36 kill-mutant job\(s\) left queued/);
 
