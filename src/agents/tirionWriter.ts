@@ -2,13 +2,16 @@
 import { statSync } from "node:fs";
 import path from "node:path";
 import { CommandSubagentRunner, createShellSubagentProfile, LocalSandbox } from "@future-agi/omega-core";
-import type { Env, SonarConfig } from "../config.ts";
+import type { Env } from "../config.ts";
 import type { WriteRequest } from "./omegaWriter.ts";
 import { delayFromText, RateLimitError } from "./rateLimit.ts";
 
 const TIMEOUT_MS = 600_000;
 const STDERR_CHARS = 1000;
-const PASSED_THROUGH = ["PATH", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TIRION_HOME"];
+const PASSED_THROUGH = [
+  ...["PATH", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TIRION_HOME"],
+  ...["TIRION_VORTEX_TOKEN", "TIRION_VORTEX_CLOUD", "TIRION_VORTEX_ORGANIZATION", "TIRION_VORTEX_PROJECT"],
+];
 
 export interface TirionOptions {
   /** Defaults to the tirion executable found by findTirion. */
@@ -44,19 +47,15 @@ export function findTirion(env: Env): string | undefined {
     .find((file) => statSync(file, { throwIfNoEntry: false })?.isFile());
 }
 
-/** Only what Tirion needs. With Sonar configured, Vortex also reviews the test. */
-export function tirionEnv(env: Env, sonar?: SonarConfig): Record<string, string> {
+/**
+ * Only what Tirion needs. Vortex is optional (not every SonarQube plan has it), so its variables
+ * are passed only when the user set them; Tirion runs without it when it is unavailable.
+ */
+export function tirionEnv(env: Env): Record<string, string> {
   const result: Record<string, string> = {};
   for (const name of PASSED_THROUGH) {
     const value = variable(env, name);
-    if (value !== undefined) result[name] = value;
-  }
-  const token = env.TIRION_VORTEX_TOKEN || env.SONAR_TOKEN;
-  if (sonar && token) {
-    result.TIRION_VORTEX_TOKEN = token;
-    result.TIRION_VORTEX_CLOUD = sonar.cloud;
-    result.TIRION_VORTEX_ORGANIZATION = sonar.organization;
-    result.TIRION_VORTEX_PROJECT = sonar.projectKey;
+    if (value) result[name] = value;
   }
   return result;
 }
@@ -84,7 +83,7 @@ function parseResult(stdout: string): ResultJson | undefined {
 
 export async function tirionWriter(
   request: WriteRequest,
-  config: { env: Env; sonar?: SonarConfig },
+  config: { env: Env },
   options: TirionOptions & { onSession?: (sessionId: string) => void } = {},
 ): Promise<TirionRun> {
   const command = options.command ?? findTirion(config.env);
@@ -97,7 +96,7 @@ export async function tirionWriter(
       ...["--prompt-permission-mode", "auto-approve-ask", "--format", "result-json"],
       ...["--timeout", "540", "--max-model-requests", "25"],
     ],
-    env: tirionEnv(config.env, config.sonar),
+    env: tirionEnv(config.env),
     timeoutMs: options.timeoutMs ?? TIMEOUT_MS,
   });
   const sandbox = new LocalSandbox({

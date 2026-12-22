@@ -101,7 +101,7 @@ export function survivors(mutants: Mutant[]): Mutant[] {
 /** The idempotency key of SPEC.md section 6. */
 export function mutantKey(mutant: Mutant): string {
   const { start, end } = mutant.location;
-  const hash = createHash("sha1").update(mutant.replacement).digest("hex").slice(0, 8);
+  const hash = createHash("sha256").update(mutant.replacement).digest("hex").slice(0, 8);
   return `mutant:${mutant.file}:${start.line}:${start.column}-${end.line}:${end.column}:${mutant.mutatorName}:${hash}`;
 }
 

@@ -13,7 +13,12 @@ import { projectConfig } from "./fixtures/night-project.ts";
 
 const script = path.join(import.meta.dirname, "fixtures", "fake-tirion.cjs");
 const standIn = (mode: string): TirionOptions => ({ command: process.execPath, commandArgs: [script, mode] });
-const sonar = { cloud: "eu" as const, organization: "org", projectKey: "org_repo", complexityThreshold: 25 };
+const vortex = {
+  TIRION_VORTEX_TOKEN: "vortex-token",
+  TIRION_VORTEX_CLOUD: "eu",
+  TIRION_VORTEX_ORGANIZATION: "org",
+  TIRION_VORTEX_PROJECT: "org_repo",
+};
 
 async function setup(t: TestContext) {
   const dir = await makeTarget();
@@ -29,9 +34,9 @@ test("tirion gets the spec's arguments, the task on stdin and only the listed va
   // A variable of this process that must not be inherited.
   process.env.GRAVEYARD_CANARY = "leaked";
   t.after(() => delete process.env.GRAVEYARD_CANARY);
-  const env = { ...process.env, SONAR_TOKEN: "sonar-secret", GEMINI_API_KEY: "gemini-secret", TIRION_HOME: "tirion-home" };
+  const env = { ...process.env, ...vortex, SONAR_TOKEN: "sonar-secret", GEMINI_API_KEY: "gemini-secret", TIRION_HOME: "tirion-home" };
   const sessions: string[] = [];
-  const run = await tirionWriter(request, { env, sonar }, { ...standIn("ok"), onSession: (id) => sessions.push(id) });
+  const run = await tirionWriter(request, { env }, { ...standIn("ok"), onSession: (id) => sessions.push(id) });
 
   assert.deepEqual(run, { sessionId: "sess-1", status: "completed", finalText: "done", usage: { turn: {} } });
   assert.deepEqual(sessions, ["sess-1"]);
@@ -43,12 +48,9 @@ test("tirion gets the spec's arguments, the task on stdin and only the listed va
   );
   assert.equal(seen.task, request.task);
   assert.equal(seen.env.TIRION_HOME, "tirion-home");
-  assert.equal(seen.env.TIRION_VORTEX_TOKEN, "sonar-secret");
-  assert.equal(seen.env.TIRION_VORTEX_CLOUD, "eu");
-  assert.equal(seen.env.TIRION_VORTEX_ORGANIZATION, "org");
-  assert.equal(seen.env.TIRION_VORTEX_PROJECT, "org_repo");
+  for (const [name, value] of Object.entries(vortex)) assert.equal(seen.env[name], value);
 
-  const listed = Object.keys(tirionEnv(env, sonar));
+  const listed = Object.keys(tirionEnv(env));
   // What Omega's sandbox and Node's spawn on Windows add by themselves: the OS basics, no secrets.
   const basics = [
     ...["PATH", "HOME", "TMPDIR", "TMP", "TEMP", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "HOMEDRIVE"],
@@ -57,12 +59,12 @@ test("tirion gets the spec's arguments, the task on stdin and only the listed va
   const extra = Object.keys(seen.env).filter((name) => !listed.includes(name) && !basics.includes(name.toUpperCase()));
   // The sandbox marks the processes it starts, so that it can end them.
   assert.deepEqual(extra.filter((name) => name !== "_OMEGA_SBX_REAP_ID"), []);
-  assert.doesNotMatch(JSON.stringify(seen.env), /gemini-secret|leaked/);
+  assert.doesNotMatch(JSON.stringify(seen.env), /sonar-secret|gemini-secret|leaked/);
 });
 
-test("no Vortex variables without Sonar or a token", () => {
-  assert.deepEqual(tirionEnv({ PATH: "p", SONAR_TOKEN: "x" }), { PATH: "p" });
-  assert.deepEqual(tirionEnv({ PATH: "p" }, sonar), { PATH: "p" });
+test("Vortex variables are passed only when set", () => {
+  assert.deepEqual(tirionEnv({ PATH: "p", SONAR_TOKEN: "x", TIRION_VORTEX_TOKEN: "" }), { PATH: "p" });
+  assert.deepEqual(tirionEnv({ PATH: "p", TIRION_VORTEX_PROJECT: "k" }), { PATH: "p", TIRION_VORTEX_PROJECT: "k" });
 });
 
 test("an incomplete run goes on to verify; a crash, a timeout and a rate limit do not", async (t) => {

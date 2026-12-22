@@ -1,12 +1,17 @@
 // Command routing. See SPEC.md section 11.
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import { findTirion } from "./agents/tirionWriter.ts";
 import { loadConfig } from "./config.ts";
+import { finishNight } from "./finish.ts";
 import { killMutantJob } from "./jobs/killMutant.ts";
 import { mutateUnitJob } from "./jobs/mutateUnit.ts";
-import { listNights, moneySpent, runNight } from "./night.ts";
+import { rescoreUnitJob } from "./jobs/rescoreUnit.ts";
+import { listNights, moneySpent, rankUnits, readJson, runNight } from "./night.ts";
 import { countJobs, holderPid, jobLabel, openQueue } from "./queue.ts";
+import { writeMorningReport } from "./report/morningReport.ts";
+import { setupFork } from "./setupFork.ts";
 
 export const HELP = `Graveyard Shift: mutation testing overnight.
 
@@ -72,7 +77,8 @@ async function night(rootDir: string, values: Record<string, unknown>, output: O
   try {
     await runNight({
       config,
-      handlers: { "mutate-unit": mutateUnitJob(), "kill-mutant": killMutantJob() },
+      handlers: { "mutate-unit": mutateUnitJob(), "kill-mutant": killMutantJob(), "rescore-unit": rescoreUnitJob() },
+      finish: finishNight,
       until: values.until as string | undefined,
       budgetUsd: values["budget-usd"] === undefined ? undefined : Number(values["budget-usd"]),
       signal: stop.signal,
@@ -108,7 +114,58 @@ function status(rootDir: string, output: Output): void {
   output.out(lines.join("\n"));
 }
 
-/** Returns the process exit code: 0 ok, 1 failed or not built, 2 usage error. */
+/** Prints the ranking and what a night would do; writes nothing. */
+async function plan(rootDir: string, output: Output): Promise<void> {
+  const config = loadConfig({ rootDir });
+  const targetDir = path.resolve(rootDir, config.target.dir);
+  const { by, ranked, problem } = await rankUnits(config, targetDir);
+  const lines = problem ? [`Cannot rank by SonarQube: ${problem}`] : [];
+  if (by === "line count" && !existsSync(targetDir)) {
+    lines.push(`The target is not cloned yet (${config.target.dir}), so line counts are unknown.`);
+  }
+  lines.push(`${ranked.length} units, ranked by ${by}:`);
+  for (const { unit, priority, detail } of ranked) lines.push(`  ${priority.padEnd(7)} ${unit.name} (${detail})`);
+
+  const runsDir = path.join(rootDir, "runs");
+  const latest = listNights(runsDir).at(-1);
+  const state = latest === undefined ? undefined : readJson<{ finishedAt?: number }>(path.join(runsDir, latest, "night.json"));
+  if (state && state.finishedAt === undefined) {
+    lines.push(`Night ${latest} is unfinished: "night" resumes it if its end time has not come.`);
+  }
+  lines.push(
+    `Tonight: mutate each unit on ${config.target.nightBranchPrefix}<date>, then write a test for each survivor ` +
+      `with the ${config.writer} writer until 45 minutes before ${config.until} or $${config.budgetUsd} is spent.`,
+    `Then: rescore, push to ${config.github.owner}/${config.github.repo}, open a draft PR and write the report.`,
+  );
+  output.out(lines.join("\n"));
+}
+
+function report(rootDir: string, values: Record<string, unknown>, output: Output): void {
+  const config = loadConfig({ rootDir });
+  const runsDir = path.join(rootDir, "runs");
+  const nights = listNights(runsDir);
+  const chosen = (values.night as string | undefined) ?? nights.at(-1);
+  if (chosen === undefined) throw new Error("No night has run yet");
+  if (!nights.includes(chosen)) throw new Error(`There is no night ${chosen} in ${runsDir}`);
+  const files = writeMorningReport(path.join(runsDir, chosen), config);
+  output.out(`${files.markdown}\n${files.html}`);
+}
+
+async function fork(rootDir: string, output: Output): Promise<void> {
+  const config = loadConfig({ rootDir });
+  const added = await setupFork(config);
+  if (added.length === 0) {
+    output.out("The fork is already set up.");
+    return;
+  }
+  output.out(
+    `Added ${added.join(" and ")} to ${config.target.baseBranch}.\n` +
+      "On GitHub, enable Actions on the fork and add the SONAR_TOKEN secret. " +
+      "In SonarQube Cloud, turn Automatic Analysis off for the project.",
+  );
+}
+
+/** Returns the process exit code: 0 ok, 1 failed, 2 usage error. */
 export async function run(argv: string[], output: Output = consoleOutput, rootDir = process.cwd()): Promise<number> {
   const [command, ...rest] = argv;
   if (command === undefined || command === "help" || argv.includes("--help") || argv.includes("-h")) {
@@ -131,10 +188,9 @@ export async function run(argv: string[], output: Output = consoleOutput, rootDi
   try {
     if (command === "night") await night(rootDir, values, output);
     else if (command === "status") status(rootDir, output);
-    else {
-      output.err(`${command}: not built yet`);
-      return 1;
-    }
+    else if (command === "plan") await plan(rootDir, output);
+    else if (command === "report") report(rootDir, values, output);
+    else await fork(rootDir, output);
   } catch (error) {
     output.err(`${command}: ${(error as Error).message}`);
     return 1;

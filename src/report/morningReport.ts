@@ -1,0 +1,333 @@
+// morning-report.md and morning-report.html, built from the night's files. SPEC.md section 13.
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import type { WorkQueueItem } from "@future-agi/omega-core/harness-os-process-queue";
+import { secretValues, type LoadedConfig } from "../config.ts";
+import { graveyardPath, keyHash, STEPS } from "../jobs/killMutant.ts";
+import type { Scores } from "../jobs/mutateUnit.ts";
+import { formatTime } from "../log.ts";
+import { moneySpent, readJson } from "../night.ts";
+import { jobLabel, mutantOf, openQueue, unitOf } from "../queue.ts";
+import type { FileMeasures } from "../tools/sonar.ts";
+import { commandLine, type Score } from "../tools/stryker.ts";
+
+/** A unit this many dead or equivalent mutants, above the complexity threshold, is hard to test. */
+export const MANY_UNKILLED = 3;
+const ERROR_CHARS = 300;
+
+/** What step 4 of the night found out; kept in outcome.json. */
+export interface Outcome {
+  pr?: { number: number; url: string; draft: boolean };
+  gate: { status: "PASSED" | "FAILED" | "NOT CHECKED"; detail: string };
+}
+
+type Block =
+  | { kind: "text"; text: string }
+  | { kind: "heading"; text: string }
+  | { kind: "list"; items: string[] }
+  | { kind: "table"; head: string[]; rows: string[][] }
+  | { kind: "code"; lines: string[] };
+
+interface Event {
+  time: string;
+  agent: string;
+  message: string;
+}
+
+/** A kill can leave a torn last line. */
+function readEvents(nightDir: string): Event[] {
+  const file = path.join(nightDir, "events.jsonl");
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .flatMap((line) => {
+      try {
+        return [JSON.parse(line) as Event];
+      } catch {
+        return [];
+      }
+    });
+}
+
+function dateTime(time: number): string {
+  const date = new Date(time);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${formatTime(date)}`;
+}
+
+/** Start, end, time actually running and each restart with the steps it resumed from. */
+function timeline(events: Event[]) {
+  // The report's own events are left out, so that rebuilding it later gives the same times.
+  const work = events.filter((event) => event.agent !== "report");
+  const restarts: { at: number; resumed: string[] }[] = [];
+  let worked = 0;
+  let segmentStart = Date.parse(work[0]?.time ?? "");
+  let previous = segmentStart;
+  for (const event of work) {
+    const at = Date.parse(event.time);
+    if (event.message.startsWith("restart: ")) {
+      // The time the process was down is not time worked.
+      worked += previous - segmentStart;
+      segmentStart = at;
+      restarts.push({ at, resumed: [] });
+    }
+    const resumed = /^picked up again from (step \d of 6 \(\w+\) for .*)$/.exec(event.message)?.[1];
+    if (resumed) restarts.at(-1)?.resumed.push(resumed);
+    previous = at;
+  }
+  if (work.length === 0) return undefined;
+  worked += previous - segmentStart;
+  return { start: Date.parse(work[0]!.time), end: previous, worked, restarts };
+}
+
+const percent = (score: Score | undefined) => (score ? `${score.score.toFixed(1)}%` : "not measured");
+
+/** The score of several units together. */
+function combined(scores: Score[]): number {
+  const total = scores.reduce((sum, s) => sum + s.total, 0);
+  return total === 0 ? 0 : (100 * scores.reduce((sum, s) => sum + s.killed + s.timeout, 0)) / total;
+}
+
+const shorten = (text: string) => {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > ERROR_CHARS ? `${line.slice(0, ERROR_CHARS)}...` : line;
+};
+
+/** Mutants with a checkpoint: stopped part way through. */
+function unfinished(nightDir: string, items: readonly WorkQueueItem[]): string[] {
+  const dir = path.join(nightDir, "checkpoints");
+  if (!existsSync(dir)) return [];
+  const byHash = new Map(items.map((item) => [keyHash(item.idempotencyKey), jobLabel(item)]));
+  return readdirSync(dir)
+    .filter((name) => name.endsWith(".json"))
+    .map((name) => {
+      const next = readJson<{ nextNodeIds: string[] }>(path.join(dir, name))?.nextNodeIds[0] ?? "";
+      const step = STEPS.indexOf(next as (typeof STEPS)[number]);
+      const where = step >= 0 ? ` (next: step ${step + 1}, ${next})` : "";
+      return `${byHash.get(name.slice(0, -".json".length)) ?? name}${where}`;
+    });
+}
+
+function readItems(nightDir: string): readonly WorkQueueItem[] {
+  if (!existsSync(path.join(nightDir, "queue.jsonl"))) return [];
+  const queue = openQueue(nightDir);
+  const items = queue.list();
+  queue.close?.();
+  return items;
+}
+
+function blocks(nightDir: string, config: LoadedConfig): Block[] {
+  const night = path.basename(nightDir);
+  const items = readItems(nightDir);
+  const scores = readJson<Scores>(path.join(nightDir, "scores.json")) ?? {};
+  const outcome = readJson<Outcome>(path.join(nightDir, "outcome.json"));
+  const measures = readJson<Record<string, FileMeasures>>(path.join(nightDir, "sonar.json"));
+
+  const kills = items.filter((item) => item.kind === "kill-mutant");
+  const killed = kills.filter((item) => item.result?.verdict === "killed");
+  const equivalent = kills.filter((item) => item.result?.verdict === "equivalent");
+  const dead = items.filter((item) => item.state === "dead" || item.state === "failed");
+  const killedUnits = [...new Set(killed.map((item) => unitOf(item).name))];
+  const worked = [
+    ...new Set(kills.filter((item) => item.state !== "queued" || item.attempts > 0).map((item) => unitOf(item).name)),
+  ];
+  // A unit that got no test has the score it started with.
+  const after = (name: string) => (killedUnits.includes(name) ? scores[name]?.after : scores[name]?.baseline);
+  const measured = worked.filter((name) => scores[name] && after(name));
+  const overall =
+    measured.length === 0
+      ? "not measured"
+      : `${combined(measured.map((n) => scores[n]!.baseline)).toFixed(1)}% -> ${combined(measured.map((n) => after(n)!)).toFixed(1)}%`;
+  const tests = new Set(killed.map((item) => item.result!.commit)).size;
+  const pr = outcome?.pr;
+
+  const result: Block[] = [
+    { kind: "text", text: killed.length > 0 ? "Your tests got stronger overnight." : "No tests were added tonight." },
+    {
+      kind: "list",
+      items: [
+        `Mutation score (units worked on): ${overall}`,
+        `Mutants killed: ${killed.length}`,
+        `Tests added: ${tests}`,
+        `Pull request: ${pr ? `${pr.url} (${pr.draft ? "draft" : "ready for review"})` : "none"}`,
+        `Quality gate: ${outcome ? `${outcome.gate.status}${outcome.gate.detail && ` - ${outcome.gate.detail}`}` : "NOT CHECKED"}`,
+      ],
+    },
+  ];
+  if (worked.length > 0) {
+    result.push({
+      kind: "table",
+      head: ["Unit", "Score before", "Score after"],
+      rows: worked.map((name) => [name, percent(scores[name]?.baseline), percent(after(name))]),
+    });
+  }
+
+  result.push({ kind: "heading", text: "What I did" });
+  const time = timeline(readEvents(nightDir));
+  const done = (kind: string) => items.filter((item) => item.kind === kind && item.state === "done").length;
+  const waiting = items.filter((item) => item.state === "queued" || item.state === "leased").length;
+  result.push({
+    kind: "list",
+    items: [
+      `Start: ${time ? dateTime(time.start) : "unknown"}`,
+      `End: ${time ? dateTime(time.end) : "unknown"}`,
+      `Hours worked: ${((time?.worked ?? 0) / 3_600_000).toFixed(1)}`,
+      `Restarts: ${time?.restarts.length ?? 0}`,
+      ...(time?.restarts ?? []).map(
+        (r) => `Restarted at ${dateTime(r.at)}: ${r.resumed.length > 0 ? `resumed from ${r.resumed.join("; ")}` : "no step to resume"}`,
+      ),
+      `Units mutated: ${done("mutate-unit")}; units rescored: ${done("rescore-unit")}`,
+      `Mutant jobs: ${killed.length} killed, ${equivalent.length} equivalent, ` +
+        `${dead.filter((item) => item.kind === "kill-mutant").length} dead, ` +
+        `${kills.filter((item) => item.state === "queued" || item.state === "leased").length} not finished`,
+      `All jobs: ${items.filter((item) => item.state === "done").length} done, ${dead.length} dead, ${waiting} not finished`,
+      `Model spend: $${moneySpent(nightDir).toFixed(2)} of $${config.budgetUsd.toFixed(2)} ` +
+        "(only models with a price are counted; Tirion's own usage is not)",
+      ...unfinished(nightDir, items).map((label) => `Stopped part way: ${label}`),
+    ],
+  });
+
+  result.push({ kind: "heading", text: "Bugs your tests now catch" });
+  if (killed.length === 0) result.push({ kind: "text", text: "None tonight." });
+  for (const name of killedUnits) {
+    const rows = killed
+      .filter((item) => unitOf(item).name === name)
+      .sort((a, b) => mutantOf(a).location.start.line - mutantOf(b).location.start.line)
+      .map((item) => [
+        String(mutantOf(item).location.start.line),
+        mutantOf(item).mutatorName,
+        String(item.result!.bug ?? `see commit ${item.result!.commit}`),
+        String(item.result!.testName ?? ""),
+      ]);
+    result.push({ kind: "text", text: name }, { kind: "table", head: ["Line", "Mutator", "Bug", "Test"], rows });
+  }
+
+  result.push({ kind: "heading", text: "Needs you" });
+  const needs: Block[] = [];
+  if (equivalent.length > 0) {
+    needs.push(
+      { kind: "text", text: "Equivalent mutants (no test can tell them apart)" },
+      { kind: "list", items: equivalent.map((item) => `${jobLabel(item)}: ${item.result!.reason}`) },
+    );
+  }
+  if (dead.length > 0) {
+    needs.push(
+      { kind: "text", text: "Dead jobs (gave up)" },
+      { kind: "list", items: dead.map((item) => `${jobLabel(item)}: ${shorten(item.lastError ?? "no error recorded")}`) },
+    );
+  }
+  const threshold = config.sonar?.complexityThreshold ?? 25;
+  const hard = config.units.flatMap((unit) => {
+    const complexity = measures?.[unit.source]?.complexity ?? 0;
+    const unkilled = [...equivalent, ...dead.filter((item) => item.kind === "kill-mutant")].filter(
+      (item) => unitOf(item).name === unit.name,
+    ).length;
+    return complexity > threshold && unkilled >= MANY_UNKILLED
+      ? [`${unit.name}: cognitive complexity ${complexity}, ${unkilled} dead or equivalent mutants`]
+      : [];
+  });
+  if (hard.length > 0) {
+    needs.push({ kind: "text", text: "Hard to test, consider refactoring" }, { kind: "list", items: hard });
+  }
+  result.push(...(needs.length > 0 ? needs : [{ kind: "text", text: "Nothing." } as const]));
+
+  result.push({ kind: "heading", text: "How to check" });
+  const graveyardFiles = config.units
+    .filter((unit) => killedUnits.includes(unit.name))
+    .map((unit) => graveyardPath(config.target.graveyardFile, unit));
+  result.push({
+    kind: "code",
+    lines: [
+      `git checkout ${config.target.nightBranchPrefix}${night}`,
+      ...(graveyardFiles.length > 0 ? [commandLine(config.target.testCommand, graveyardFiles)] : []),
+    ],
+  });
+  return result;
+}
+
+const escapeHtml = (text: string) =>
+  text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+
+/** One line of text that cannot turn into HTML or break a table. */
+const escapeMarkdown = (text: string) =>
+  text.replace(/\s+/g, " ").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll("|", "\\|");
+
+function toMarkdown(title: string, content: Block[]): string {
+  const parts = content.map((block) => {
+    switch (block.kind) {
+      case "heading":
+        return `## ${block.text}`;
+      case "text":
+        return escapeMarkdown(block.text);
+      case "list":
+        return block.items.map((item) => `- ${escapeMarkdown(item)}`).join("\n");
+      case "table": {
+        const row = (cells: string[]) => `| ${cells.map(escapeMarkdown).join(" | ")} |`;
+        return [row(block.head), row(block.head.map(() => "---")), ...block.rows.map(row)].join("\n");
+      }
+      case "code":
+        return ["```", ...block.lines, "```"].join("\n");
+    }
+  });
+  return `${[`# ${title}`, ...parts].join("\n\n")}\n`;
+}
+
+const STYLE = `body{font:16px/1.5 system-ui,sans-serif;margin:0 auto;max-width:46rem;padding:1rem;color:#1c1c1c;background:#fff}
+h1{font-size:1.4rem}h2{font-size:1.15rem;border-bottom:1px solid #ddd;margin-top:2rem}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #ddd;padding:.3rem .5rem;text-align:left;vertical-align:top}
+li,td{overflow-wrap:anywhere}pre{background:#f4f4f4;padding:.6rem;overflow-x:auto}
+@media(prefers-color-scheme:dark){body{color:#e6e6e6;background:#151515}pre{background:#222}th,td,h2{border-color:#444}a{color:#8ab4f8}}`;
+
+function toHtml(title: string, content: Block[]): string {
+  const inline = (text: string) =>
+    escapeHtml(text).replace(/https:\/\/[^\s<>()&]+/g, (url) => `<a href="${url}">${url}</a>`);
+  const cells = (tag: string, row: string[]) => `<tr>${row.map((c) => `<${tag}>${inline(c)}</${tag}>`).join("")}</tr>`;
+  const parts = content.map((block) => {
+    switch (block.kind) {
+      case "heading":
+        return `<h2>${escapeHtml(block.text)}</h2>`;
+      case "text":
+        return `<p>${inline(block.text)}</p>`;
+      case "list":
+        return `<ul>${block.items.map((item) => `<li>${inline(item)}</li>`).join("")}</ul>`;
+      case "table":
+        return `<div class="scroll"><table>${cells("th", block.head)}${block.rows.map((row) => cells("td", row)).join("")}</table></div>`;
+      case "code":
+        return `<pre><code>${escapeHtml(block.lines.join("\n"))}</code></pre>`;
+    }
+  });
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(title)}</title>
+<style>${STYLE}</style>
+</head>
+<body>
+<h1>${escapeHtml(title)}</h1>
+${parts.join("\n")}
+</body>
+</html>
+`;
+}
+
+function writeText(file: string, text: string): void {
+  writeFileSync(`${file}.tmp`, text);
+  renameSync(`${file}.tmp`, file);
+}
+
+/** Writes both reports and returns their paths. The files are kept in git, so secrets are removed. */
+export function writeMorningReport(nightDir: string, config: LoadedConfig): { markdown: string; html: string } {
+  const title = `Graveyard Shift: night of ${path.basename(nightDir)}`;
+  const content = blocks(nightDir, config);
+  const redact = (text: string) =>
+    secretValues(config.env).reduce((out, secret) => out.replaceAll(secret, "[redacted]"), text);
+  const files = {
+    markdown: path.join(nightDir, "morning-report.md"),
+    html: path.join(nightDir, "morning-report.html"),
+  };
+  writeText(files.markdown, redact(toMarkdown(title, content)));
+  writeText(files.html, redact(toHtml(title, content)));
+  return files;
+}

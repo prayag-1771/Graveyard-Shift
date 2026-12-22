@@ -45,7 +45,7 @@ test("invalid mutants are left out of the score, and NoCoverage is a survivor", 
 test("keys follow the spec", () => {
   const mutants = parseReport(fixture);
   const mutant = mutants.find((m) => m.id === "1")!;
-  const hash = createHash("sha1").update("MILLISECONDS_A_YEAR * 12").digest("hex").slice(0, 8);
+  const hash = createHash("sha256").update("MILLISECONDS_A_YEAR * 12").digest("hex").slice(0, 8);
   assert.equal(mutantKey(mutant), `mutant:${source}:10:30-10:54:ArithmeticOperator:${hash}`);
 });
 

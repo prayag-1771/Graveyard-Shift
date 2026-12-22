@@ -98,6 +98,8 @@ test("a killable mutant gets a verified test, committed once with its Mutant-Id"
   // A rerun after the commit finds it and does nothing.
   const again = await run({ triageModel: triageModel(), writerModel: writerModel() });
   assert.equal(again?.commit, result?.commit);
+  // The morning report needs these, even when the first result was lost.
+  assert.deepEqual([again?.bug, again?.testName], [result?.bug, result?.testName]);
   assert.equal((await commits()).length, 2);
 });
 

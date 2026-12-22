@@ -20,16 +20,14 @@ test("help is shown for no command, help and --help", async () => {
   }
 });
 
-test("every spec command is routed", async () => {
-  for (const argv of [["setup-fork"], ["plan"], ["report", "--night", "2026-12-23"]]) {
-    const result = await call(...argv);
-    assert.equal(result.code, 1);
-    assert.equal(result.err, `${argv[0]}: not built yet`);
-  }
-});
-
-test("night and status need a config", async () => {
-  for (const argv of [["night", "--until", "07:30", "--budget-usd", "5"], ["status"]]) {
+test("every spec command is routed and needs a config", async () => {
+  for (const argv of [
+    ["setup-fork"],
+    ["plan"],
+    ["night", "--until", "07:30", "--budget-usd", "5"],
+    ["status"],
+    ["report", "--night", "2026-12-23"],
+  ]) {
     const result = await call(...argv);
     assert.equal(result.code, 1);
     assert.match(result.err, /Config file not found/);

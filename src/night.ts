@@ -23,6 +23,7 @@ import {
 } from "./queue.ts";
 import { runCommand } from "./tools/exec.ts";
 import { checkoutBranch, git } from "./tools/git.ts";
+import { prioritize, rankBySonar, SonarClient, type FileMeasures, type Priority } from "./tools/sonar.ts";
 import { buildTestCommand } from "./tools/testRunner.ts";
 
 const WRAP_UP_MS = 45 * 60_000;
@@ -42,6 +43,8 @@ export interface NightContext {
   budgetUsd: number;
   /** Aborted by Ctrl+C. */
   signal?: AbortSignal;
+  /** For the SonarQube and GitHub APIs. */
+  fetch?: typeof fetch;
 }
 
 /** What it returns is kept on the done job as its result. Throwing fails the attempt. */
@@ -61,6 +64,7 @@ export interface NightOptions {
   /** Aborting finishes the current job and stops. */
   signal?: AbortSignal;
   echo?: (line: string) => void;
+  fetch?: typeof fetch;
   now?: () => number;
   leaseMs?: number;
   heartbeatMs?: number;
@@ -166,30 +170,65 @@ export async function prepareTarget({ config, night, targetDir }: NightContext):
   rmSync(path.join(targetDir, ".stryker-tmp"), { recursive: true, force: true });
 }
 
-/** Without Sonar the units are ranked by line count: top quarter high, bottom quarter low. */
+/** Without Sonar the units are ranked by line count. */
 export function rankByLines(units: UnitConfig[], targetDir: string) {
-  const lines = (unit: UnitConfig) => {
+  const count = (unit: UnitConfig) => {
     const file = path.join(targetDir, unit.source);
     return existsSync(file) ? readFileSync(file, "utf8").split("\n").length : 0;
   };
-  const quarter = Math.round(units.length / 4);
-  return units
-    .map((unit) => ({ unit, lines: lines(unit) }))
-    .sort((a, b) => b.lines - a.lines)
-    .map(({ unit }, i) => ({
-      unit,
-      priority: i < quarter ? ("high" as const) : i < units.length - quarter ? ("normal" as const) : ("low" as const),
-    }));
+  return prioritize(units.map((unit) => ({ unit, lines: count(unit) })).sort((a, b) => b.lines - a.lines));
 }
 
-function seedQueue({ config, targetDir, queue, log }: NightContext): void {
-  const ranked = rankByLines(config.units, targetDir);
-  const added = ranked.filter(({ unit, priority }) => enqueueMutateUnit(queue, unit, priority));
-  if (added.length === 0) return;
+export interface Ranking {
+  by: "sonar" | "line count";
+  ranked: { unit: UnitConfig; priority: Priority; detail: string }[];
+  /** Present when ranked by sonar. */
+  measures?: Map<string, FileMeasures>;
+  /** Why a configured SonarQube was not used. */
+  problem?: string;
+}
+
+/** By SonarQube's measures when it is configured and knows the units, else by line count. */
+export async function rankUnits(config: LoadedConfig, targetDir: string, fetch?: typeof globalThis.fetch): Promise<Ranking> {
+  const token = config.env.SONAR_TOKEN;
+  let problem: string | undefined;
+  if (config.sonar && token) {
+    try {
+      const sonar = new SonarClient({ cloud: config.sonar.cloud, token, fetch });
+      const measures = await sonar.fileMeasures(config.sonar.projectKey);
+      if (config.units.some((unit) => measures.has(unit.source))) {
+        const ranked = rankBySonar(config.units, measures).map(({ unit, priority, measures: m }) => ({
+          unit,
+          priority,
+          detail: m ? `complexity ${m.complexity}, coverage ${m.coverage}%` : "not in SonarQube",
+        }));
+        return { by: "sonar", ranked, measures };
+      }
+      problem = `SonarQube has no measures for the units in ${config.sonar.projectKey}`;
+    } catch (error) {
+      problem = (error as Error).message;
+    }
+  }
+  const ranked = rankByLines(config.units, targetDir).map(({ unit, priority, lines }) => ({
+    unit,
+    priority,
+    detail: `${lines} lines`,
+  }));
+  return { by: "line count", ranked, problem };
+}
+
+async function seedQueue({ config, targetDir, nightDir, queue, log, fetch }: NightContext): Promise<void> {
+  const queued = new Set(queue.list().map((item) => item.idempotencyKey));
+  if (config.units.every((unit) => queued.has(`unit:${unit.source}`))) return;
+  const { by, ranked, measures, problem } = await rankUnits(config, targetDir, fetch);
+  if (problem) log.log("scout", `cannot rank by SonarQube: ${problem}`);
+  // The report quotes the complexity of hard-to-test units.
+  if (measures) writeJson(path.join(nightDir, "sonar.json"), Object.fromEntries(measures));
+  for (const { unit, priority } of ranked) enqueueMutateUnit(queue, unit, priority);
   const count = (priority: string) => ranked.filter((entry) => entry.priority === priority).length;
   log.log(
     "scout",
-    `ranked ${ranked.length} units (line count): ${count("high")} high, ${count("normal")} normal, ${count("low")} low`,
+    `ranked ${ranked.length} units (${by}): ${count("high")} high, ${count("normal")} normal, ${count("low")} low`,
   );
 }
 
@@ -359,6 +398,7 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
     spend: (usd) => appendFileSync(path.join(nightDir, "spend.jsonl"), `${JSON.stringify({ usd })}\n`),
     budgetUsd: options.budgetUsd ?? config.budgetUsd,
     signal,
+    fetch: options.fetch,
   };
 
   try {
@@ -366,7 +406,7 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
     if (queue.size() > 0) await reclaimStaleLeases(context, now, signal);
     if (!signal?.aborted) {
       // Also completes a queue that a kill left only partly seeded.
-      seedQueue(context);
+      await seedQueue(context);
       await drain(context, options, nextOccurrence(state.startedAt, until));
     }
     if (signal?.aborted) {
@@ -379,6 +419,8 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
       if (left > 0 && !options.handlers[kind]) log.log("system", `${left} ${kind} job(s) left queued: not built yet`);
     }
     await options.finish?.(context);
+    // Stopped during step 4: the night stays open, so the next start publishes it.
+    if (signal?.aborted) return "stopped";
     writeJson(path.join(nightDir, "night.json"), { ...state, finishedAt: now() });
     return "finished";
   } finally {

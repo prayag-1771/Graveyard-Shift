@@ -5,7 +5,7 @@ import { writeJson, readJson, type JobHandler } from "../night.ts";
 import { enqueueKillMutant, unitOf } from "../queue.ts";
 import { runUnit, survivors, type Score } from "../tools/stryker.ts";
 
-export type Scores = Record<string, { source: string; baseline: Score }>;
+export type Scores = Record<string, { source: string; baseline: Score; after?: Score }>;
 
 export function mutateUnitJob(options: { strykerBin?: string } = {}): JobHandler {
   return async (item, { config, targetDir, nightDir, queue, log }) => {

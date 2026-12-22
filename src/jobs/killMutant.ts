@@ -62,7 +62,7 @@ export function graveyardPath(template: string, unit: UnitConfig): string {
     .replace("{name}", () => unit.name);
 }
 
-export const keyHash = (key: string) => createHash("sha1").update(key).digest("hex");
+export const keyHash = (key: string) => createHash("sha256").update(key).digest("hex");
 
 const readText = (file: string) => (existsSync(file) ? readFileSync(file, "utf8") : "");
 
@@ -166,7 +166,13 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
     const committed = await findCommitByTrailer(targetDir, trailer);
     if (committed) {
       rmSync(checkpointFile, { force: true });
-      return { verdict: "killed", commit: committed };
+      // The report needs what the lost result held.
+      const bug = (await git(targetDir, ["log", "-1", "--format=%b", committed])).split("\n")[0]!.trim();
+      const prefix = `graveyard: ${mutant.mutatorName} at L${mutant.location.start.line}`;
+      const testName = testNames(await committedText(targetDir, graveyardFile)).find(
+        (name) => name.startsWith(prefix) && name.endsWith(bug),
+      );
+      return { verdict: "killed", commit: committed, bug, testName: testName ?? prefix };
     }
 
     // Set when the last model call was refused for its rate.
