@@ -23,7 +23,7 @@
     ]
   },
   "stryker": {
-    "concurrency": 6,
+    "concurrency": 4,
     "timeoutMs": 20000,
     "unitTimeoutMinutes": 40
   },
