@@ -2,6 +2,7 @@
 import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { WorkQueueItem } from "@future-agi/omega-core/harness-os-process-queue";
+import { readWriterRecord } from "../agents/ladder.ts";
 import { secretValues, type LoadedConfig } from "../config.ts";
 import { graveyardPath, keyHash, STEPS } from "../jobs/killMutant.ts";
 import type { Scores } from "../jobs/mutateUnit.ts";
@@ -116,6 +117,20 @@ function readItems(nightDir: string): readonly WorkQueueItem[] {
   return items;
 }
 
+/** Kills and cost per writer. A mutant's whole cost goes to the last writer that tried it. */
+function writerLines(nightDir: string, kills: readonly WorkQueueItem[]): string[] {
+  const writers = new Map<string, { killed: number; costUsd: number }>();
+  for (const item of kills) {
+    const { writer, costUsd } = readWriterRecord(nightDir, item.idempotencyKey);
+    if (!writer) continue;
+    const total = writers.get(writer) ?? { killed: 0, costUsd: 0 };
+    total.killed += item.result?.verdict === "killed" ? 1 : 0;
+    total.costUsd += costUsd;
+    writers.set(writer, total);
+  }
+  return [...writers].map(([writer, t]) => `Writer ${writer}: ${t.killed} killed, $${t.costUsd.toFixed(2)}`);
+}
+
 function blocks(nightDir: string, config: LoadedConfig): Block[] {
   const night = path.basename(nightDir);
   const items = readItems(nightDir);
@@ -183,6 +198,7 @@ function blocks(nightDir: string, config: LoadedConfig): Block[] {
       `All jobs: ${items.filter((item) => item.state === "done").length} done, ${dead.length} dead, ${waiting} not finished`,
       `Model spend: $${moneySpent(nightDir).toFixed(2)} of $${config.budgetUsd.toFixed(2)} ` +
         "(only models with a price are counted; Tirion's own usage is not)",
+      ...writerLines(nightDir, kills),
       ...unfinished(nightDir, items).map((label) => `Stopped part way: ${label}`),
     ],
   });

@@ -30,6 +30,10 @@ export interface UnitConfig {
 
 export type Writer = "tirion" | "omega";
 
+/** One step of the writer ladder. */
+export const RUNGS = ["tirion", "omega:writer", "omega:writerStrong"] as const;
+export type Rung = (typeof RUNGS)[number];
+
 export interface SonarConfig {
   cloud: "eu" | "us";
   organization: string;
@@ -46,6 +50,7 @@ export interface ModelPrice {
 export interface ModelsConfig {
   triage: string;
   writer: string;
+  writerStrong?: string;
   /** By "provider:model". Without a price a model's spend cannot be counted in USD. */
   prices?: Record<string, ModelPrice>;
 }
@@ -62,6 +67,10 @@ export interface GraveyardConfig {
   units: UnitConfig[];
   writer: Writer;
   tirion?: TirionConfig;
+  /** The writer of each attempt; absent means `writer` for every one. */
+  ladder?: Rung[];
+  /** Absent means dead mutants are retried after 7 days. */
+  ledger?: { retryDeadAfterDays: number };
   models: ModelsConfig;
   budgetUsd: number;
   until: string;
@@ -191,6 +200,8 @@ function readTarget(v: Validator, value: unknown): TargetConfig {
     }
     return vars as Record<string, string>;
   });
+  // The name is also a folder under state/.
+  if (typeof t.name === "string" && /[\\/]|^\.\.?$/.test(t.name)) v.errors.push("target.name: must not be a path");
   return {
     name: v.string(t.name, "target.name"),
     repo: v.string(t.repo, "target.repo"),
@@ -277,7 +288,7 @@ export function validateConfig(raw: unknown, source = "graveyard.config.json"): 
   const stryker = v.object(raw.stryker, "stryker");
   const models = v.object(raw.models, "models");
   const github = v.object(raw.github, "github");
-  const model = (name: "triage" | "writer") =>
+  const model = (name: "triage" | "writer" | "writerStrong") =>
     v.matching(models[name], `models.${name}`, /^[\w-]+:\S+$/, 'a "provider:model" string');
 
   const config: GraveyardConfig = {
@@ -297,6 +308,16 @@ export function validateConfig(raw: unknown, source = "graveyard.config.json"): 
   if (raw.sonar !== undefined) config.sonar = readSonar(v, raw.sonar);
   if (raw.tirion !== undefined) config.tirion = readTirion(v, raw.tirion);
   if (models.prices !== undefined) config.models.prices = readPrices(v, models.prices);
+  if (raw.ladder !== undefined) {
+    config.ladder = v.array(raw.ladder, "ladder").map((rung, i) => v.oneOf(rung, `ladder[${i}]`, RUNGS));
+  }
+  if (models.writerStrong !== undefined || config.ladder?.includes("omega:writerStrong")) {
+    config.models.writerStrong = model("writerStrong");
+  }
+  if (raw.ledger !== undefined) {
+    const { retryDeadAfterDays = 7 } = v.object(raw.ledger, "ledger");
+    config.ledger = { retryDeadAfterDays: v.positive(retryDeadAfterDays, "ledger.retryDeadAfterDays") };
+  }
 
   if (v.errors.length > 0) {
     // Field names can come from the file itself, so each problem is held to its line.

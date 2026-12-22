@@ -1,17 +1,26 @@
 // Job: run Stryker on a unit and enqueue its survivors.
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { writeJson, readJson, type JobHandler } from "../night.ts";
 import { enqueueKillMutant, unitOf } from "../queue.ts";
-import { runUnit, survivors, type Score } from "../tools/stryker.ts";
+import { graveyardPath, sourceHash, testsHash } from "../state/hashes.ts";
+import { mutantKey, runUnit, survivors, type Score } from "../tools/stryker.ts";
 
 export type Scores = Record<string, { source: string; baseline: Score; after?: Score }>;
 
 export function mutateUnitJob(options: { strykerBin?: string } = {}): JobHandler {
-  return async (item, { config, targetDir, nightDir, queue, log }) => {
+  return async (item, { config, targetDir, nightDir, queue, log, ledger }) => {
     const unit = unitOf(item);
     const dir = path.join(nightDir, "stryker");
     mkdirSync(dir, { recursive: true });
+    // Hashed before the run: the ledger must describe what was scanned.
+    const hashes = {
+      sourceHash: sourceHash(targetDir, unit),
+      testsHash: testsHash(targetDir, unit, config.target.graveyardFile),
+    };
+    // Tests of earlier nights that were merged count, or their mutants would survive again.
+    const graveyardFile = graveyardPath(config.target.graveyardFile, unit);
+    const tests = existsSync(path.join(targetDir, graveyardFile)) ? [...unit.tests, graveyardFile] : unit.tests;
     const { mutants, score } = await runUnit({
       targetDir,
       configPath: path.join(dir, `${unit.name}.config.json`),
@@ -22,7 +31,7 @@ export function mutateUnitJob(options: { strykerBin?: string } = {}): JobHandler
       runTimeoutMs: config.stryker.unitTimeoutMinutes * 60_000,
       strykerBin: options.strykerBin,
       source: unit.source,
-      tests: unit.tests,
+      tests,
     });
 
     const scoresFile = path.join(nightDir, "scores.json");
@@ -31,11 +40,16 @@ export function mutateUnitJob(options: { strykerBin?: string } = {}): JobHandler
     writeJson(scoresFile, scores);
 
     const alive = survivors(mutants);
-    for (const mutant of alive) enqueueKillMutant(queue, unit, mutant, item.priority);
+    const known = (key: string) => item.payload.scan === "rescan" && ledger?.mutant(key)?.verdict === "equivalent";
+    const wanted = alive.filter((mutant) => !known(mutantKey(mutant)));
+    for (const mutant of wanted) enqueueKillMutant(queue, unit, mutant, item.priority);
+    if (wanted.length < alive.length) {
+      log.log("mutator", `${unit.name}: ${alive.length - wanted.length} known-equivalent mutant(s) not queued`);
+    }
     log.log("mutator", `${unit.name}: ${score.total} mutants, ${alive.length} survived (score ${score.score.toFixed(1)}%)`, {
       unit: unit.name,
       score,
     });
-    return { mutants: score.total, survivors: alive.length };
+    return { mutants: score.total, survivors: alive.length, score: { ...score }, ...hashes };
   };
 }

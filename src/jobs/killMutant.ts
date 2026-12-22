@@ -16,6 +16,7 @@ import {
   type ModelProvider,
   type ToolDefinition,
 } from "@future-agi/omega-core";
+import { pickWriter, readWriterRecord, updateWriterRecord } from "../agents/ladder.ts";
 import { createModel, metered, registryOf, spendPolicy } from "../agents/models.ts";
 import { omegaWriter, type WriteRequest } from "../agents/omegaWriter.ts";
 import { RateLimitError } from "../agents/rateLimit.ts";
@@ -24,6 +25,7 @@ import { parseTriage, triageAgent, type Triage } from "../agents/triage.ts";
 import type { UnitConfig } from "../config.ts";
 import { moneySpent, readJson, writeJson, type JobHandler, type NightContext } from "../night.ts";
 import { jobLabel, mutantOf, unitOf } from "../queue.ts";
+import { graveyardPath } from "../state/hashes.ts";
 import { changedPaths, commitFile, findCommitByTrailer, git, resetFile } from "../tools/git.ts";
 import { commandLine, mutantKey, runSingleMutant, type Mutant } from "../tools/stryker.ts";
 import { runUnderEnvs } from "../tools/testRunner.ts";
@@ -39,6 +41,7 @@ export interface KillMutantOptions {
   /** Default to the models named in the config. */
   triageModel?: ModelProvider;
   writerModel?: ModelProvider;
+  writerStrongModel?: ModelProvider;
   /** How to run the tirion writer. */
   tirion?: TirionOptions;
   /** The single-mutant Stryker run. */
@@ -56,11 +59,7 @@ type Verdict =
   | { skipped: false; ok: false; reason: string; testCode: string }
   | { skipped: false; ok: true; testName: string; bug: string; testCode: string; commit?: string };
 
-export function graveyardPath(template: string, unit: UnitConfig): string {
-  return template
-    .replace("{testDir}", () => path.posix.dirname(unit.tests[0]!.replaceAll("\\", "/")))
-    .replace("{name}", () => unit.name);
-}
+export { graveyardPath };
 
 export const keyHash = (key: string) => createHash("sha256").update(key).digest("hex");
 
@@ -173,21 +172,26 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       const testName = testNames(await committedText(targetDir, graveyardFile)).find(
         (name) => name.startsWith(prefix) && name.endsWith(bug),
       );
-      return { verdict: "killed", commit: committed, bug, testName: testName ?? prefix };
+      const { writer } = readWriterRecord(nightDir, key);
+      return { verdict: "killed", commit: committed, bug, testName: testName ?? prefix, ...(writer && { writer }) };
     }
 
     // Set when the last model call was refused for its rate.
     let limited: RateLimitError | undefined;
-    const model = (role: "triage" | "writer") => {
-      const given = role === "triage" ? options.triageModel : options.writerModel;
-      const provider = given ?? createModel(config.models[role], config.env);
+    const spend = (usd: number) => {
+      context.spend(usd);
+      updateWriterRecord(nightDir, key, { addUsd: usd });
+    };
+    const model = (role: "triage" | "writer" | "writerStrong") => {
+      const given = options[`${role}Model`];
+      const provider = given ?? createModel(config.models[role]!, config.env);
       const price = config.models.prices?.[provider.id];
       if (!price && !unpriced.has(provider.id)) {
         unpriced.add(provider.id);
         log.log("system", `no price for ${provider.id} in models.prices: its spend is not counted, runs are capped by tokens`);
       }
       return {
-        provider: metered(provider, price, context.spend, (error) => (limited = error)),
+        provider: metered(provider, price, spend, (error) => (limited = error)),
         budget: () => spendPolicy(provider, price, context.budgetUsd - moneySpent(nightDir)),
       };
     };
@@ -204,8 +208,12 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
         graveyardFile,
         testCommand,
       };
-      if (config.writer === "omega") {
-        const writer = model("writer");
+      const attempt = item.attempts + 1;
+      const rung = pickWriter(config, attempt);
+      updateWriterRecord(nightDir, key, { writer: rung });
+      log.log("hunter", `attempt ${attempt} for ${label}: writer ${rung}`, { key, writer: rung });
+      if (rung !== "tirion") {
+        const writer = model(rung === "omega:writer" ? "writer" : "writerStrong");
         await omegaWriter(request, writer.provider, writer.budget());
         return { skipped: false, reason: decision.reason };
       }
@@ -374,6 +382,8 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
     rmSync(checkpointFile, { force: true });
     const passes = `${verifyEnv.length}/${verifyEnv.length}`;
     log.log("hunter", `killed ${label} (test passes ${passes})`, { key, commit: result.commit });
-    return { verdict: "killed", commit: result.commit!, testName: result.testName, bug: result.bug };
+    const { writer, costUsd } = readWriterRecord(nightDir, key);
+    const killed = { verdict: "killed", commit: result.commit!, testName: result.testName, bug: result.bug };
+    return { ...killed, ...(writer && { writer }), costUsd };
   };
 }

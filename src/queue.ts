@@ -49,8 +49,16 @@ function enqueue(
   return true;
 }
 
-export function enqueueMutateUnit(queue: WorkQueue, unit: UnitConfig, priority: WorkQueueItemPriority): boolean {
-  return enqueue(queue, "mutate-unit", `unit:${unit.source}`, { unit }, priority);
+/** A "rescan" leaves out the mutants the ledger knows to be equivalent. */
+export type ScanJob = "full" | "rescan";
+
+export function enqueueMutateUnit(
+  queue: WorkQueue,
+  unit: UnitConfig,
+  priority: WorkQueueItemPriority,
+  scan: ScanJob = "full",
+): boolean {
+  return enqueue(queue, "mutate-unit", `unit:${unit.source}`, { unit, scan }, priority);
 }
 
 export function enqueueKillMutant(

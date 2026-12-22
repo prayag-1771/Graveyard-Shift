@@ -2,6 +2,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
+import { ladderOf } from "./agents/ladder.ts";
 import { findTirion } from "./agents/tirionWriter.ts";
 import { ConfigError, loadConfig, pathInside, selectUnits, type LoadedConfig } from "./config.ts";
 import { finishNight } from "./finish.ts";
@@ -107,7 +108,7 @@ function load(rootDir: string, values: Record<string, unknown>): { config: Loade
 async function night(rootDir: string, values: Record<string, unknown>, output: Output): Promise<void> {
   const { config, units } = load(rootDir, values);
   // Better to stop now than to use up every mutant's attempts on a missing program.
-  if (config.writer === "tirion" && !findTirion(config.env)) {
+  if (ladderOf(config).includes("tirion") && !findTirion(config.env)) {
     throw new Error("cannot find tirion on PATH or in %LOCALAPPDATA%\\Programs\\tirion (or set writer to \"omega\")");
   }
   const stop = new AbortController();
@@ -181,8 +182,8 @@ async function plan(rootDir: string, values: Record<string, unknown>, output: Ou
     lines.push(`Night ${latest} is unfinished: "night" resumes it if its end time has not come.`);
   }
   lines.push(
-    `Tonight: mutate each unit on ${config.target.nightBranchPrefix}${named ?? "<date>"}, then write a test for each survivor ` +
-      `with the ${config.writer} writer until 45 minutes before ${config.until} or $${config.budgetUsd} is spent.`,
+    `Tonight: mutate each unit that changed since its last scan on ${config.target.nightBranchPrefix}${named ?? "<date>"}, then write a test for each survivor ` +
+      `with the ${ladderOf(config).join(", then ")} writer until 45 minutes before ${config.until} or $${config.budgetUsd} is spent.`,
     `Then: rescore, push to ${config.github.owner}/${config.github.repo}, open a draft PR and write the report.`,
   );
   output.out(block(lines));

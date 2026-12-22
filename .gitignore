@@ -13,6 +13,8 @@ work/
 runs/*/*
 .stryker-tmp/
 reports/
+# the ledger that outlives a night
+/state/
 
 # editors and OS
 .vscode/

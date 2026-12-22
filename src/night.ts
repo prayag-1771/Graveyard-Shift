@@ -4,11 +4,14 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { JsonObject } from "@future-agi/omega-core";
 import type { LeasedWork, WorkQueue, WorkQueueItem } from "@future-agi/omega-core/harness-os-process-queue";
+import { readWriterRecord } from "./agents/ladder.ts";
 import { RateLimitError } from "./agents/rateLimit.ts";
 import { secretValues, selectUnits, type LoadedConfig, type UnitConfig } from "./config.ts";
 import { createNightLog, formatTime, type NightLog } from "./log.ts";
+import type { Scores } from "./jobs/mutateUnit.ts";
 import {
   countJobs,
+  enqueueKillMutant,
   enqueueMutateUnit,
   enqueueRescoreUnit,
   HEARTBEAT_MS,
@@ -16,20 +19,27 @@ import {
   JOB_KINDS,
   jobLabel,
   leaseNext,
+  mutantOf,
   openQueue,
   startHeartbeat,
   unitOf,
   type JobKind,
+  type ScanJob,
 } from "./queue.ts";
+import { sourceHash, testsHash } from "./state/hashes.ts";
+import { ledgerPath, openLedger, type Ledger, type MutantEntry, type UnitScan } from "./state/ledger.ts";
 import { runCommand } from "./tools/exec.ts";
 import { checkoutBranch, git } from "./tools/git.ts";
 import { prioritize, rankBySonar, SonarClient, type FileMeasures, type Priority } from "./tools/sonar.ts";
+import { mutantKey, type Score } from "./tools/stryker.ts";
 import { buildTestCommand } from "./tools/testRunner.ts";
 
 const WRAP_UP_MS = 45 * 60_000;
 const RETRY_MS = 60_000;
 const CLONE_TIMEOUT_MS = 10 * 60_000;
 const INSTALL_TIMEOUT_MS = 15 * 60_000;
+const RETRY_DEAD_AFTER_DAYS = 7;
+const DAY_MS = 24 * 60 * 60_000;
 
 export interface NightContext {
   config: LoadedConfig;
@@ -45,6 +55,8 @@ export interface NightContext {
   signal?: AbortSignal;
   /** For the SonarQube and GitHub APIs. */
   fetch?: typeof fetch;
+  /** What earlier nights found out. */
+  ledger?: Ledger;
 }
 
 /** What it returns is kept on the done job as its result. Throwing fails the attempt. */
@@ -222,30 +234,131 @@ export async function rankUnits(config: LoadedConfig, targetDir: string, fetch?:
   return { by: "line count", ranked, problem };
 }
 
-async function seedQueue({ config, targetDir, nightDir, queue, log, fetch }: NightContext): Promise<void> {
+/** How much of a unit must be done again. "retry" means no Stryker run. */
+export type Scan = ScanJob | "retry";
+
+export function decideScan(
+  previous: UnitScan | undefined,
+  hashes: { sourceHash: string; testsHash: string },
+): { scan: Scan; why: string } {
+  if (!previous) return { scan: "full", why: "no earlier scan" };
+  if (previous.sourceHash !== hashes.sourceHash) return { scan: "full", why: "the source changed" };
+  if (previous.testsHash !== hashes.testsHash) return { scan: "rescan", why: "the tests changed" };
+  return { scan: "retry", why: "nothing changed" };
+}
+
+const SCAN_NAMES = { full: "full scan", rescan: "scan without known-equivalent mutants", retry: "no scan" };
+
+/** Dead mutants of earlier nights whose last attempt is old enough to try again. */
+function deadToRetry({ config, night, ledger }: NightContext, unit: UnitConfig, now: number): MutantEntry[] {
+  const age = (config.ledger?.retryDeadAfterDays ?? RETRY_DEAD_AFTER_DAYS) * DAY_MS;
+  const source = unit.source.replaceAll("\\", "/");
+  return (ledger?.mutants() ?? []).filter(
+    (entry) =>
+      entry.verdict === "dead" && entry.night !== night && entry.mutant.file === source && now - Date.parse(entry.at) > age,
+  );
+}
+
+/** Decides what tonight does with each unit, once per night, and queues it. */
+async function seedQueue(context: NightContext, now: number): Promise<void> {
+  const { config, targetDir, nightDir, queue, log, fetch, ledger } = context;
   const queued = new Set(queue.list().map((item) => item.idempotencyKey));
-  if (config.units.every((unit) => queued.has(`unit:${unit.source}`))) return;
+  // Kept, because tonight's own commits change the hashes that a restart would see.
+  const decisionsFile = path.join(nightDir, "decisions.json");
+  const decisions = readJson<Record<string, Scan>>(decisionsFile) ?? {};
+  const open = (unit: UnitConfig) => !queued.has(`unit:${unit.source}`) && !Object.hasOwn(decisions, unit.source);
+  if (!config.units.some(open)) return;
   const { by, ranked, measures, problem } = await rankUnits(config, targetDir, fetch);
   if (problem) log.log("scout", `cannot rank by SonarQube: ${problem}`);
   // The report quotes the complexity of hard-to-test units.
   if (measures) writeJson(path.join(nightDir, "sonar.json"), Object.fromEntries(measures));
-  for (const { unit, priority } of ranked) enqueueMutateUnit(queue, unit, priority);
   const count = (priority: string) => ranked.filter((entry) => entry.priority === priority).length;
   log.log(
     "scout",
     `ranked ${ranked.length} units (${by}): ${count("high")} high, ${count("normal")} normal, ${count("low")} low`,
   );
+
+  for (const { unit, priority } of ranked.filter((entry) => open(entry.unit))) {
+    const previous = ledger?.unit(unit.source);
+    const { scan, why } = decideScan(previous, {
+      sourceHash: sourceHash(targetDir, unit),
+      testsHash: testsHash(targetDir, unit, config.target.graveyardFile),
+    });
+    let retries = "";
+    if (scan === "retry") {
+      const dead = deadToRetry(context, unit, now);
+      for (const entry of dead) enqueueKillMutant(queue, unit, entry.mutant, priority);
+      if (dead.length > 0) {
+        retries = `, retrying ${dead.length} dead mutant(s)`;
+        // Rescoring compares with a baseline, which is the last scan's score.
+        const scoresFile = path.join(nightDir, "scores.json");
+        const scores = readJson<Scores>(scoresFile) ?? {};
+        scores[unit.name] = { source: unit.source, baseline: previous!.score };
+        writeJson(scoresFile, scores);
+      }
+    } else {
+      enqueueMutateUnit(queue, unit, priority, scan);
+    }
+    log.log("scout", `${unit.name}: ${SCAN_NAMES[scan]} (${why})${retries}`, { unit: unit.name, scan });
+    decisions[unit.source] = scan;
+    writeJson(decisionsFile, decisions);
+  }
 }
 
-function logExpired(log: NightLog, expired: readonly WorkQueueItem[]): void {
+function recordMutant(
+  { night, nightDir, ledger }: NightContext,
+  item: WorkQueueItem,
+  outcome: Pick<MutantEntry, "verdict" | "commit" | "reason" | "attempts">,
+  now: number,
+): void {
+  if (!ledger || item.kind !== "kill-mutant") return;
+  const mutant = mutantOf(item);
+  const key = mutantKey(mutant);
+  const at = new Date(now).toISOString();
+  ledger.append({ type: "mutant", key, night, at, ...outcome, ...readWriterRecord(nightDir, key), mutant });
+}
+
+/** Enters what a finished job found into the ledger. */
+function recordResult(context: NightContext, item: WorkQueueItem, result: JsonObject, now: number): void {
+  const { night, ledger } = context;
+  const { verdict, commit, reason } = result;
+  if (verdict === "killed" || verdict === "equivalent") {
+    const outcome = {
+      verdict,
+      attempts: item.attempts + 1,
+      ...(typeof commit === "string" && { commit }),
+      ...(typeof reason === "string" && { reason }),
+    } as const;
+    recordMutant(context, item, outcome, now);
+  }
+  if (item.kind === "mutate-unit" && typeof result.sourceHash === "string") {
+    ledger?.append({
+      type: "unit-scan",
+      key: unitOf(item).source,
+      sourceHash: result.sourceHash,
+      testsHash: String(result.testsHash),
+      night,
+      mutants: Number(result.mutants),
+      survivors: Number(result.survivors),
+      score: result.score as unknown as Score,
+    });
+  }
+}
+
+function logExpired(context: NightContext, expired: readonly WorkQueueItem[], now: number): void {
+  const { log } = context;
   for (const item of expired) {
+    if (item.state === "dead") {
+      recordMutant(context, item, { verdict: "dead", attempts: item.attempts, reason: item.lastError }, now);
+    }
     const next = item.state === "dead" ? "no attempts left, needs you" : "queued again";
     log.log("system", `lease expired on ${jobLabel(item)}: ${next}`, { key: item.idempotencyKey });
   }
 }
 
 /** After a restart: says what was found and waits for the dead process's leases to run out. */
-async function reclaimStaleLeases({ queue, log }: NightContext, now: () => number, signal?: AbortSignal): Promise<void> {
+async function reclaimStaleLeases(context: NightContext, now: () => number, signal?: AbortSignal): Promise<void> {
+  const { queue, log } = context;
   const total = (state: string) => queue.list().filter((item) => item.state === state).length;
   const stale = queue.list({ state: "leased" });
   const holders = [...new Set(stale.map(holderPid))].join(", ");
@@ -265,7 +378,7 @@ async function reclaimStaleLeases({ queue, log }: NightContext, now: () => numbe
   queue.refresh();
   const alive = stale.find((item) => (queue.get(item.id)?.leaseExpiresAt ?? 0) > item.leaseExpiresAt!);
   if (alive) throw new Error(`Another night is running (pid ${holderPid(alive)})`);
-  logExpired(log, queue.expireLeases());
+  logExpired(context, queue.expireLeases(), now());
 }
 
 async function pause(ms: number, signal?: AbortSignal): Promise<void> {
@@ -308,6 +421,8 @@ async function runJob(
 
   try {
     if (failure === undefined) {
+      // Before completing: after a kill in between, the job runs again and enters the same.
+      if (result) recordResult(context, item, result, (options.now ?? Date.now)());
       queue.complete(leaseId, result ? { result } : {});
     } else if (options.signal?.aborted) {
       // Ctrl+C also reaches the child processes, so this is not the job's failure.
@@ -329,6 +444,10 @@ async function runJob(
         // The message is capped; this keeps all of it.
         error: failure,
       });
+      if (failed.state === "dead") {
+        const outcome = { verdict: "dead", attempts: failed.attempts, reason: failure } as const;
+        recordMutant(context, item, outcome, (options.now ?? Date.now)());
+      }
     }
   } catch (error) {
     // The lease ran out (a sleeping laptop, say). The sweep will queue the job again.
@@ -353,7 +472,7 @@ async function drain(
   const rateLogged = new Map<string, number>();
 
   while (!options.signal?.aborted) {
-    logExpired(log, queue.expireLeases());
+    logExpired(context, queue.expireLeases(), now());
 
     const spent = moneySpent(nightDir);
     if (!wrappingUp && (spent >= budget || now() >= wrapUpAt)) {
@@ -418,6 +537,7 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
     budgetUsd: options.budgetUsd ?? config.budgetUsd,
     signal,
     fetch: options.fetch,
+    ledger: openLedger(ledgerPath(config.rootDir, config.target.name), (message) => log.log("system", message)),
   };
 
   try {
@@ -425,7 +545,7 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
     if (queue.size() > 0) await reclaimStaleLeases(context, now, signal);
     if (!signal?.aborted) {
       // Also completes a queue that a kill left only partly seeded.
-      await seedQueue({ ...context, config: chosen });
+      await seedQueue({ ...context, config: chosen }, now());
       await drain(context, options, nextOccurrence(state.startedAt, until), selected);
     }
     if (signal?.aborted) {
