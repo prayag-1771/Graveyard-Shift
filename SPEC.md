@@ -260,6 +260,16 @@ is not an attempt failure: the job is deferred (`defer`) by the delay the provid
 `<model> rate-limited, retrying in <n> s`. When a model is rate-limited for the rest of the day,
 the ladder (section 16) skips it.
 
+**Provider outages.** An overloaded or briefly unreachable provider is not an attempt failure
+either: HTTP 500, 502, 503 or 504, status `UNAVAILABLE`, `INTERNAL` or `DEADLINE_EXCEEDED`, or a
+network error (`ECONNRESET`, `ECONNREFUSED`, `ETIMEDOUT`, `EAI_AGAIN`, `fetch failed`), or a stalled
+answer (Omega's `Model stream stalled`: no first byte within `firstByteTimeoutMs`). The job is
+deferred with exponential backoff (30 s, 60 s, 120 s, ..., at most 15 min), logged once per model
+per minute as `<model> unavailable, retrying in <n> s`. So that an outage cannot hold a job for the
+whole night, the 10th outage deferral in a row for the same job counts as an attempt failure with
+reason `provider unavailable`. The same rules apply to Tirion when it exits with an outage from
+its provider.
+
 **Prices.** `models.prices` (optional) maps a model to `{ inputPerMillionUsd, outputPerMillionUsd }`.
 Omega needs a price to enforce `--budget-usd`. On a free tier there is nothing to pay, so prices
 are left out: each agent run is then capped at 500 000 tokens, the log says once per model that its

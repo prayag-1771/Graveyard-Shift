@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { JsonObject } from "@future-agi/omega-core";
 import type { LeasedWork, WorkQueue, WorkQueueItem } from "@future-agi/omega-core/harness-os-process-queue";
 import { readWriterRecord } from "./agents/ladder.ts";
-import { RateLimitError } from "./agents/rateLimit.ts";
+import { DeferredError } from "./agents/rateLimit.ts";
 import { secretValues, selectUnits, type LoadedConfig, type UnitConfig } from "./config.ts";
 import { createNightLog, formatTime, type NightLog } from "./log.ts";
 import type { Scores } from "./jobs/mutateUnit.ts";
@@ -420,8 +420,8 @@ async function runJob(
   handler: JobHandler,
   context: NightContext,
   options: NightOptions,
-  /** When each model's rate limit was last logged. */
-  rateLogged: Map<string, number>,
+  /** When each model's rate limit or outage was last logged. */
+  deferLogged: Map<string, number>,
 ) {
   const { queue, log } = context;
   const { item, leaseId } = job;
@@ -435,11 +435,11 @@ async function runJob(
   );
   let result: JsonObject | void = undefined;
   let failure: string | undefined;
-  let limited: RateLimitError | undefined;
+  let deferred: DeferredError | undefined;
   try {
     result = await handler(item, context);
   } catch (error) {
-    if (error instanceof RateLimitError) limited = error;
+    if (error instanceof DeferredError) deferred = error;
     failure = error instanceof Error ? error.message : String(error);
   } finally {
     stopHeartbeat();
@@ -453,13 +453,14 @@ async function runJob(
     } else if (options.signal?.aborted) {
       // Ctrl+C also reaches the child processes, so this is not the job's failure.
       queue.defer(leaseId, "process stopped");
-    } else if (limited) {
+    } else if (deferred) {
       // Deferring uses up no attempt.
-      queue.defer(leaseId, limited.message, { retryInMs: limited.retryInMs });
+      queue.defer(leaseId, deferred.message, { retryInMs: deferred.retryInMs });
       const now = (options.now ?? Date.now)();
-      if (now - (rateLogged.get(limited.model) ?? -Infinity) >= 60_000) {
-        rateLogged.set(limited.model, now);
-        log.log("system", limited.message, { key: item.idempotencyKey });
+      const about = `${deferred.name} ${deferred.model}`;
+      if (now - (deferLogged.get(about) ?? -Infinity) >= 60_000) {
+        deferLogged.set(about, now);
+        log.log("system", deferred.message, { key: item.idempotencyKey });
       }
     } else {
       const failed = queue.fail(leaseId, failure, { retryInMs: options.retryMs ?? RETRY_MS });
@@ -495,7 +496,7 @@ async function drain(
   let wrappingUp = false;
   let rescoresQueued = false;
   let waitLogged = false;
-  const rateLogged = new Map<string, number>();
+  const deferLogged = new Map<string, number>();
 
   while (!options.signal?.aborted) {
     logExpired(context, queue.expireLeases(), now());
@@ -512,7 +513,7 @@ async function drain(
     const job = leaseNext(queue, kinds, now(), selected);
     if (job) {
       waitLogged = false;
-      await runJob(job, options.handlers[job.item.kind as JobKind]!, context, options, rateLogged);
+      await runJob(job, options.handlers[job.item.kind as JobKind]!, context, options, deferLogged);
       continue;
     }
 

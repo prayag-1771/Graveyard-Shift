@@ -22,6 +22,18 @@ process.stdin.on("end", () => {
     process.stdout.write(result("failed", { error: 'HTTP 429 RESOURCE_EXHAUSTED {"retryDelay": "7s"}' }));
     process.exit(1);
   }
+  if (mode === "overloaded") {
+    process.stdout.write(result("failed", { error: "503 UNAVAILABLE: This model is currently experiencing high demand" }));
+    process.exit(1);
+  }
+  if (mode === "cut-off") {
+    process.stdout.write(result("incomplete", { error: "Model stream stalled: no first byte within 60 s" }));
+    process.exit(1);
+  }
+  if (mode === "offline" || mode === "lost") {
+    process.stderr.write(mode === "offline" ? "error: fetch failed (ECONNREFUSED)\n" : "connection lost\n");
+    process.exit(mode === "offline" ? 1 : 75);
+  }
   const test = [
     'const assert = require("node:assert");',
     'const { add } = require("../src/math.js");',

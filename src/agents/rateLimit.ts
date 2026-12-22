@@ -2,15 +2,23 @@
 const DEFAULT_DELAY_MS = 60_000;
 const MAX_DELAY_MS = 15 * 60_000;
 
-export class RateLimitError extends Error {
-  override name = "RateLimitError";
+/** Thrown when the job goes back on the queue for a while without using an attempt. */
+export class DeferredError extends Error {
   readonly model: string;
   readonly retryInMs: number;
 
-  constructor(model: string, retryInMs: number) {
-    super(`${model} rate-limited, retrying in ${Math.ceil(retryInMs / 1000)} s`);
+  constructor(model: string, state: string, retryInMs: number) {
+    super(`${model} ${state}, retrying in ${Math.ceil(retryInMs / 1000)} s`);
     this.model = model;
     this.retryInMs = retryInMs;
+  }
+}
+
+export class RateLimitError extends DeferredError {
+  override name = "RateLimitError";
+
+  constructor(model: string, retryInMs: number) {
+    super(model, "rate-limited", retryInMs);
   }
 }
 

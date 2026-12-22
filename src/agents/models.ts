@@ -7,7 +7,8 @@ import {
   type OmegaSpendBudgetPolicy,
 } from "@future-agi/omega-core";
 import type { Env, ModelPrice } from "../config.ts";
-import { RateLimitError, rateLimitDelayMs } from "./rateLimit.ts";
+import { isOutage, OutageError } from "./outage.ts";
+import { RateLimitError, rateLimitDelayMs, type DeferredError } from "./rateLimit.ts";
 
 /** The token ceiling of one agent run when its model has no price. */
 const MAX_RUN_TOKENS = 500_000;
@@ -33,14 +34,14 @@ export function spendPolicy(
 
 /**
  * Reports what each call cost, so that spend counts even when the run fails later. Omega's
- * workflow turns errors into text, so a rate limit is also reported here, while it is still typed;
- * a later call that succeeds reports undefined.
+ * workflow turns errors into text, so what each call came to is also reported here, while an error
+ * is still typed: whether it succeeded, and if not, whether it is a reason to defer the job.
  */
 export function metered(
   model: ModelProvider,
   price: ModelPrice | undefined,
   spend: (usd: number) => void,
-  rateLimited: (error: RateLimitError | undefined) => void = () => {},
+  outcome: (deferral: DeferredError | undefined, succeeded: boolean) => void = () => {},
 ): ModelProvider {
   const generate: ModelProvider["generate"] = async (request) => {
     let response;
@@ -48,10 +49,11 @@ export function metered(
       response = await model.generate(request);
     } catch (error) {
       const delay = rateLimitDelayMs(error);
-      if (delay !== undefined) rateLimited(new RateLimitError(model.id, delay));
+      if (delay !== undefined) outcome(new RateLimitError(model.id, delay), false);
+      else outcome(isOutage(error) ? new OutageError(model.id) : undefined, false);
       throw error;
     }
-    rateLimited(undefined);
+    outcome(undefined, true);
     const { inputTokens = 0, outputTokens = 0, costUsd } = response.usage ?? {};
     const usd = costUsd ?? (price && priceTokensUsd(inputTokens, outputTokens, model.id, { [model.id]: price }));
     if (usd) spend(usd);

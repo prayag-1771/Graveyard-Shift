@@ -4,9 +4,12 @@ import path from "node:path";
 import { CommandSubagentRunner, createShellSubagentProfile, LocalSandbox } from "@future-agi/omega-core";
 import type { Env, TirionConfig } from "../config.ts";
 import type { WriteRequest } from "./omegaWriter.ts";
+import { OutageError, outageInText } from "./outage.ts";
 import { delayFromText, RateLimitError } from "./rateLimit.ts";
 
 const TIMEOUT_MS = 600_000;
+/** Tirion's exit code when its provider stayed unreachable after retrying. */
+const EXIT_CONNECTION_LOST = 75;
 const STDERR_CHARS = 1000;
 const PASSED_THROUGH = [
   ...["PATH", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TIRION_HOME"],
@@ -133,14 +136,19 @@ export async function tirionWriter(
   if (sessionId) options.onSession?.(sessionId);
   // Before any failure is thrown: a run that failed cost money too.
   options.onCost?.(tirionCost(result?.usage));
-  if (run.timedOut) throw new Error(`tirion timed out after ${Math.ceil(run.timeoutMs / 1000)} s`);
-
   const status = result?.outcome?.status;
-  if (status === "incomplete" || (status === "completed" && run.exitCode === 0)) {
-    return { sessionId, status, finalText: result?.final_text ?? "", usage: result?.usage };
+  const error = result?.error ? JSON.stringify(result.error) : "";
+  const stderr = run.stderr.trim().slice(-STDERR_CHARS);
+  // An incomplete run is good enough to verify, unless its own error says the provider cut it off.
+  const cutOff = delayFromText(error) !== undefined || outageInText(error);
+  const done = status === "completed" && run.exitCode === 0;
+  if (!run.timedOut && (done || (status === "incomplete" && !cutOff))) {
+    return { sessionId, status: status!, finalText: result?.final_text ?? "", usage: result?.usage };
   }
-  const reported = result?.error ? JSON.stringify(result.error) : run.stderr.trim().slice(-STDERR_CHARS);
+  const reported = `${error}\n${stderr}`;
   const delay = delayFromText(reported);
   if (delay !== undefined) throw new RateLimitError("tirion", delay);
-  throw new Error(`tirion failed (exit ${run.exitCode}, ${status ?? "no result"}): ${reported}`);
+  if (run.exitCode === EXIT_CONNECTION_LOST || outageInText(reported)) throw new OutageError("tirion");
+  if (run.timedOut) throw new Error(`tirion timed out after ${Math.ceil(run.timeoutMs / 1000)} s`);
+  throw new Error(`tirion failed (exit ${run.exitCode}, ${status ?? "no result"}): ${error || stderr}`);
 }

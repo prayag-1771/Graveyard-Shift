@@ -19,7 +19,8 @@ import {
 import { pickWriter, readWriterRecord, updateWriterRecord } from "../agents/ladder.ts";
 import { createModel, metered, registryOf, spendPolicy } from "../agents/models.ts";
 import { omegaWriter, type WriteRequest } from "../agents/omegaWriter.ts";
-import { RateLimitError } from "../agents/rateLimit.ts";
+import { clearOutages, OUTAGE_LIMIT, OutageError, outageDelayMs, readOutages, writeOutages } from "../agents/outage.ts";
+import { DeferredError } from "../agents/rateLimit.ts";
 import { tirionWriter, type TirionOptions } from "../agents/tirionWriter.ts";
 import { parseTriage, triageAgent, type Triage } from "../agents/triage.ts";
 import type { UnitConfig } from "../config.ts";
@@ -46,6 +47,8 @@ export interface KillMutantOptions {
   tirion?: TirionOptions;
   /** The single-mutant Stryker run. */
   runMutant?: typeof runSingleMutant;
+  /** The first wait after a provider outage; it doubles from there. */
+  outageBaseMs?: number;
 }
 
 export interface Failure {
@@ -176,8 +179,8 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       return { verdict: "killed", commit: committed, bug, testName: testName ?? prefix, ...(writer && { writer }) };
     }
 
-    // Set when the last model call was refused for its rate.
-    let limited: RateLimitError | undefined;
+    // Set when the last model call was refused for its rate or found its provider unavailable.
+    let deferral: DeferredError | undefined;
     const spend = (usd: number) => {
       context.spend(usd);
       updateWriterRecord(nightDir, key, { addUsd: usd });
@@ -191,7 +194,10 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
         log.log("system", `no price for ${provider.id} in models.prices: its spend is not counted, runs are capped by tokens`);
       }
       return {
-        provider: metered(provider, price, spend, (error) => (limited = error)),
+        provider: metered(provider, price, spend, (reason, succeeded) => {
+          deferral = reason;
+          if (succeeded) clearOutages(nightDir, key);
+        }),
         budget: () => spendPolicy(provider, price, context.budgetUsd - moneySpent(nightDir)),
       };
     };
@@ -228,9 +234,10 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
             updateWriterRecord(nightDir, key, { addUsd: estimatedUsd, addCoveredUsd: covered });
           },
         });
+        clearOutages(nightDir, key);
         log.log("hunter", `tirion ${run.status} for ${label}`, { key, finalText: run.finalText, usage: run.usage });
       } catch (error) {
-        if (error instanceof RateLimitError) limited = error;
+        deferral = error instanceof DeferredError ? error : undefined;
         throw error;
       }
       return { skipped: false, reason: decision.reason };
@@ -346,7 +353,9 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       if (next >= 0) log.log("system", `picked up again from step ${next + 1} of 6 (${STEPS[next]}) for ${label}`);
     }
 
+    /** Ends an attempt that failed; the next one starts over. */
     const discard = async () => {
+      clearOutages(nightDir, key);
       await resetFile(targetDir, graveyardFile);
       rmSync(checkpointFile, { force: true });
     };
@@ -361,14 +370,26 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       }
       result = (run.output as unknown as { content: Verdict }).content;
     } catch (error) {
-      if (limited) {
+      let failure = error;
+      let wait = deferral;
+      if (deferral instanceof OutageError && !signal?.aborted) {
+        const count = readOutages(nightDir, key) + 1;
+        if (count < OUTAGE_LIMIT) {
+          writeOutages(nightDir, key, count);
+          wait = new OutageError(deferral.model, outageDelayMs(count, options.outageBaseMs));
+        } else {
+          wait = undefined;
+          failure = new Error("provider unavailable");
+        }
+      }
+      if (wait) {
         // The checkpoint stays, so the deferred job does not repeat the calls that succeeded.
         await resetFile(targetDir, graveyardFile);
-        throw limited;
+        throw wait;
       }
       // After Ctrl+C the checkpoint and the test are kept for the next start.
       if (!signal?.aborted) await discard();
-      throw error;
+      throw failure;
     }
 
     if (result.skipped) {
