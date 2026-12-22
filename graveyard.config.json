@@ -315,7 +315,7 @@
   "writer": "tirion",
   "models": {
     "triage": "google:gemini-3.5-flash",
-    "writer": "google:gemini-3.5-pro"
+    "writer": "google:gemini-3.8-flash"
   },
   "budgetUsd": 5,
   "until": "08:30",

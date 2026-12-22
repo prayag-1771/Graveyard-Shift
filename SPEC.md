@@ -245,6 +245,15 @@ example `google:gemini-3.5-pro`) with three tools, all limited to the target dir
 **Triage** (`src/agents/triage.ts`): an Omega agent on `config.models.triage` (a cheap model)
 with no tools and structured JSON output.
 
+**Model choice and rate limits.** The hackathon key is on Gemini's free tier: Pro models have no free
+quota, and each model has its own requests-per-minute and per-day limits. So the roles are spread
+over models (triage `gemini-3.5-flash`, writer `gemini-3.8-flash`; later roles in sections 16 to 18
+take `gemini-3.5-flash-lite` and others), and a rate-limit answer (HTTP 429, `RESOURCE_EXHAUSTED`)
+is not an attempt failure: the job is deferred (`defer`) by the delay the provider gives
+(`retryDelay`, default 60 s, at most 15 min), logged once per model per minute as
+`<model> rate-limited, retrying in <n> s`. When a model is rate-limited for the rest of the day,
+the ladder (section 16) skips it.
+
 ## 11. Commands
 
 | Command | What it does |
