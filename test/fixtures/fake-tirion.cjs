@@ -22,6 +22,11 @@ process.stdin.on("end", () => {
     process.stdout.write(result("failed", { error: 'HTTP 429 RESOURCE_EXHAUSTED {"retryDelay": "7s"}' }));
     process.exit(1);
   }
+  if (mode === "allowance") {
+    process.stderr.write("error: quota exhausted; resets in 3h 50m (2026-12-23 05:10)\n");
+    process.stdout.write(result("failed"));
+    process.exit(1);
+  }
   // Triage runs in ask mode and only answers.
   if (args[args.indexOf("--mode") + 1] === "ask" && (mode === "ok" || mode === "equivalent")) {
     const verdict = mode === "equivalent" ? "equivalent" : "killable";

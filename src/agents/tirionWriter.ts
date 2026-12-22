@@ -3,6 +3,7 @@ import { statSync } from "node:fs";
 import path from "node:path";
 import { CommandSubagentRunner, createShellSubagentProfile, LocalSandbox } from "@future-agi/omega-core";
 import type { Env, TirionConfig } from "../config.ts";
+import { AllowanceError, allowanceReset } from "./allowance.ts";
 import type { WriteRequest } from "./omegaWriter.ts";
 import { OutageError, outageInText } from "./outage.ts";
 import { delayFromText, RateLimitError } from "./rateLimit.ts";
@@ -107,6 +108,8 @@ export function tirionCost(usage: unknown): TirionCost {
 export type TirionRunOptions = TirionOptions & {
   onSession?: (sessionId: string) => void;
   onCost?: (cost: TirionCost) => void;
+  /** The night's clock, for an allowance that gives no time; defaults to Date.now. */
+  now?: () => number;
 };
 
 type TirionSettings = { env: Env; tirion?: TirionConfig };
@@ -166,12 +169,15 @@ async function runTirion(
   const status = result?.outcome?.status;
   const error = result?.error ? JSON.stringify(result.error) : "";
   const stderr = run.stderr.trim().slice(-STDERR_CHARS);
+  const now = (options.now ?? Date.now)();
+  const reset = allowanceReset(`${error}\n${stderr}`, now);
   // An incomplete run is good enough to verify, unless its own error says the provider cut it off.
-  const cutOff = delayFromText(error) !== undefined || outageInText(error);
+  const cutOff = reset !== undefined || delayFromText(error) !== undefined || outageInText(error);
   const done = status === "completed" && run.exitCode === 0;
   if (!run.timedOut && (done || (status === "incomplete" && !cutOff))) {
     return { sessionId, status: status!, finalText: result?.final_text ?? "", usage: result?.usage };
   }
+  if (reset !== undefined) throw new AllowanceError(reset, now);
   const reported = `${error}\n${stderr}`;
   const delay = delayFromText(reported);
   // The cause keeps the provider's words, which say whether a daily quota ran out.

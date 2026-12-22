@@ -15,6 +15,7 @@ import {
   type ModelProvider,
   type ToolDefinition,
 } from "@future-agi/omega-core";
+import { AllowanceError } from "../agents/allowance.ts";
 import { ladderOf, readWriterRecord, updateWriterRecord } from "../agents/ladder.ts";
 import { createModel, fallbackModel, metered, registryOf, spendPolicy, type Refusal } from "../agents/models.ts";
 import { ModelQuota, usedUpForMs } from "../agents/quota.ts";
@@ -229,6 +230,7 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
 
     const tirionOptions: TirionRunOptions = {
       ...options.tirion,
+      now: context.now,
       onSession: (sessionId) => log.log("hunter", `tirion session ${sessionId} for ${label}`, { key, sessionId }),
       onCost: ({ estimatedUsd, coveredUsd }) => {
         const counted = Math.max(0, estimatedUsd - coveredUsd);
@@ -243,6 +245,10 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       try {
         return await use();
       } catch (error) {
+        if (error instanceof AllowanceError) {
+          quota.useUp("tirion", error.until, "allowance", role, roleModels);
+          return undefined;
+        }
         if (error instanceof RateLimitError) {
           quota.takeOut("tirion", error.retryInMs, usedUpForMs(error.cause), role, roleModels);
           return undefined;
@@ -272,7 +278,8 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
               });
         if (reply !== undefined) return reply;
       }
-      if (names.includes("tirion")) {
+      // Once its allowance is gone, tirion is as good as not in the list.
+      if (names.includes("tirion") && !quota.isUsedUp("tirion")) {
         deferral = quota.deferral(names);
         throw deferral;
       }

@@ -74,7 +74,12 @@ export class ModelQuota {
       this.limited.set(model, now + delayMs);
       return;
     }
-    const until = Math.round(now + usedUpMs);
+    this.useUp(model, Math.round(now + usedUpMs), "daily quota", role, roleModels);
+  }
+
+  /** Takes the model out until then, across restarts. */
+  useUp(model: string, until: number, what: "daily quota" | "allowance", role: string, roleModels: string[]): void {
+    const now = this.now();
     this.usedUp.set(model, until);
     writeJson(quotaFile(this.nightDir), Object.fromEntries(this.usedUp));
     appendFileSync(callsFile(this.nightDir), `${JSON.stringify({ model, usedUpAt: now, until })}\n`);
@@ -82,7 +87,12 @@ export class ModelQuota {
     this.logged.add(model);
     const next = roleModels.find((name) => this.isFree(name)) ?? "no model";
     const time = formatTime(new Date(until));
-    this.log.log("system", `${model} used up its daily quota until ${time}; ${role} now uses ${next}`);
+    this.log.log("system", `${model} used up its ${what} until ${time}; ${role} now uses ${next}`);
+  }
+
+  /** Out until a set time, not merely held back by a per-minute limit. */
+  isUsedUp(model: string): boolean {
+    return (this.usedUp.get(model) ?? 0) > this.now();
   }
 
   /** The deferral until the first of these models is free again. */

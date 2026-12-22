@@ -5,6 +5,7 @@ import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { createProviderFromModel, type ModelProvider } from "@future-agi/omega-core";
 import { functionModel, type ScriptedModel } from "@future-agi/omega-core/testing";
+import { allowanceReset } from "../src/agents/allowance.ts";
 import { readWriterRecord } from "../src/agents/ladder.ts";
 import { fallbackModel } from "../src/agents/models.ts";
 import { ModelQuota, readModelUse, usedUpForMs } from "../src/agents/quota.ts";
@@ -242,6 +243,84 @@ test("when no rung can run the job waits for the earliest model", async (t) => {
   assert.deepEqual([error.model, error.retryInMs], ["test:s", 5_000_000]);
   assert.equal(a.calls, 0);
   assert.match(log(), /skipping writer omega:writer for .*: no model free/);
+});
+
+const fakeTirion = path.join(import.meta.dirname, "fixtures", "fake-tirion.cjs");
+/** The mode is the second argument, so a test can change what the next run does. */
+const standIn = () => ({ command: process.execPath, commandArgs: [fakeTirion, "allowance"] });
+const RESET = new Date(2026, 11, 23, 5, 10).getTime();
+
+test("the reset time is read, else the duration, else an hour", () => {
+  const line = "error: quota exhausted; resets in 3h 50m (2026-12-23 05:10)";
+  assert.equal(allowanceReset(line, START), RESET);
+  const inFourHours = START + (3 * 60 + 50) * 60_000;
+  for (const time of ["", " (soon)", " (2026-13-40 05:10)"]) {
+    assert.equal(allowanceReset(`quota exhausted; resets in 3h 50m${time}`, START), inFourHours, time);
+  }
+  assert.equal(allowanceReset("error: quota exhausted", START), START + 3_600_000);
+  assert.equal(allowanceReset("error: something broke", START), undefined);
+});
+
+test("tirion out of allowance: the next rung runs, a restart remembers, and it returns at the reset", async (t) => {
+  const { config, context, add, newJob, attempt, log, quota, nightDir } = await setup(t);
+  config.ladder = ["tirion", "omega:writer"];
+  let clock = START;
+  context.now = () => clock;
+  const writer = model("test:a", write, "done", write, "done");
+  add(writer);
+  const tirion = standIn();
+  // Surviving keeps the mutant uncommitted, so it can be tried again.
+  const job = () => newJob({ tirion, runMutant: async () => "Survived" });
+  const tirionCalls = () => readModelUse(nightDir).get("tirion")?.calls;
+
+  assert.match((await attempt(job())).error!.message, /Survived/);
+  assert.deepEqual(quota(), { tirion: RESET });
+  assert.equal(writer.calls, 2);
+  assert.match(log(), /tirion used up its allowance until 05:10; writer now uses test:a/);
+  // The same first attempt went on to the next rung.
+  assert.match(log(), /attempt 1 for .*: writer omega:writer\n/);
+
+  // A new job reads quota.json: tirion is not run.
+  clock = START + 3_600_000;
+  await attempt(job());
+  assert.equal(tirionCalls(), 1);
+  assert.equal(writer.calls, 4);
+  assert.equal(log().match(/tirion used up its allowance/g)?.length, 1);
+
+  clock = RESET;
+  tirion.commandArgs[1] = "ok";
+  await attempt(job());
+  assert.equal(tirionCalls(), 2);
+  assert.equal(writer.calls, 4);
+  assert.equal(readWriterRecord(nightDir, mutantKey(mutant)).writer, "tirion");
+});
+
+test("with no other rung the job waits for the reset, and no attempt is used", async (t) => {
+  const { config, newJob, attempt } = await setup(t);
+  config.ladder = ["tirion"];
+  const { error } = await attempt(newJob({ tirion: standIn() }));
+  // The night puts a deferred job back without using an attempt.
+  assert.ok(error instanceof DeferredError, String(error));
+  assert.deepEqual([error.model, error.retryInMs], ["tirion", RESET - START]);
+});
+
+test("triage skips a tirion that is out of allowance", async (t) => {
+  const { config, add, newJob, attempt, log } = await setup(t);
+  config.models.triage = ["tirion", "test:t"];
+  const triage = model("test:t", triageReply("killable"));
+  add(triage, writes("test:a"));
+  assert.equal((await attempt(newJob({ tirion: standIn() }))).result?.verdict, "killed");
+  assert.equal(triage.calls, 1);
+  assert.match(log(), /tirion used up its allowance until 05:10; triage now uses test:t/);
+
+  // With nothing else in the list, triage is skipped rather than waited for.
+  const alone = await setup(t);
+  alone.config.models.triage = "tirion";
+  const writer = writes("test:a");
+  alone.add(writer);
+  const job = alone.newJob({ tirion: standIn(), createModel: (name) => alone.models[name]! });
+  assert.equal((await alone.attempt(job)).result?.verdict, "killed");
+  assert.match(alone.log(), /triage skipped for .*: no model free/);
 });
 
 test("the report lists the calls per model and when one was used up", async (t) => {

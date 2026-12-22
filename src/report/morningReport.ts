@@ -140,7 +140,7 @@ function coveredLines(nightDir: string, kills: readonly WorkQueueItem[]): string
 function modelLines(nightDir: string): string[] {
   return [...readModelUse(nightDir)].map(([model, { calls, usedUp }]) => {
     const out = usedUp
-      ? `, used up its daily quota at ${formatTime(new Date(usedUp.at))} until ${formatTime(new Date(usedUp.until))}`
+      ? `, used up its ${model === "tirion" ? "allowance" : "daily quota"} at ${formatTime(new Date(usedUp.at))} until ${formatTime(new Date(usedUp.until))}`
       : "";
     return `Model ${model}: ${calls} call(s)${out}`;
   });
