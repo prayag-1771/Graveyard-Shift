@@ -1,0 +1,42 @@
+// A rate limit is not a failed attempt: the night puts the job back and waits. SPEC.md section 10.
+const DEFAULT_DELAY_MS = 60_000;
+const MAX_DELAY_MS = 15 * 60_000;
+
+export class RateLimitError extends Error {
+  override name = "RateLimitError";
+  readonly model: string;
+  readonly retryInMs: number;
+
+  constructor(model: string, retryInMs: number) {
+    super(`${model} rate-limited, retrying in ${Math.ceil(retryInMs / 1000)} s`);
+    this.model = model;
+    this.retryInMs = retryInMs;
+  }
+}
+
+const RATE_LIMIT_TEXT = /RESOURCE_EXHAUSTED|\bHTTP[ /]?429\b|\b429 Too Many Requests\b|\brate[ _-]?limit/i;
+
+/** The provider's "retryDelay": "34s", as it appears in an error body, escaped or not. */
+const RETRY_DELAY = /retryDelay[\\"']*\s*[:=]\s*[\\"']*(\d+(?:\.\d+)?)s/;
+
+const clamp = (ms: number) => Math.min(Math.max(ms, 0), MAX_DELAY_MS);
+
+/** How long to wait, or undefined when the text does not report a rate limit. */
+export function delayFromText(text: string): number | undefined {
+  if (!RATE_LIMIT_TEXT.test(text)) return undefined;
+  const seconds = RETRY_DELAY.exec(text)?.[1];
+  return clamp(seconds === undefined ? DEFAULT_DELAY_MS : Number(seconds) * 1000);
+}
+
+/** How long to wait after this error, or undefined when it is not a rate limit. */
+export function rateLimitDelayMs(error: unknown): number | undefined {
+  if (!(error instanceof Error)) return undefined;
+  const { status, retryAfterMs } = error as Error & { status?: unknown; retryAfterMs?: unknown };
+  const fromText = delayFromText(error.message);
+  if (status === 429) {
+    if (typeof retryAfterMs === "number") return clamp(retryAfterMs);
+    return fromText ?? delayFromText(`HTTP 429 ${error.message}`);
+  }
+  // A wrapper keeps the provider's error as its cause.
+  return fromText ?? rateLimitDelayMs(error.cause);
+}

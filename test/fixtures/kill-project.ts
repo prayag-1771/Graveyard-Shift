@@ -31,6 +31,7 @@ export async function makeTarget(): Promise<string> {
   const configFile = path.join(dir, "graveyard.config.json");
   const config = JSON.parse(readFileSync(configFile, "utf8"));
   config.target.testCommand = "node {tests}";
+  config.writer = "omega";
   // Far enough from now that the night never wraps up during a test.
   const later = new Date(Date.now() + 12 * 60 * 60_000);
   config.until = `${String(later.getHours()).padStart(2, "0")}:00`;

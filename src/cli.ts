@@ -1,6 +1,7 @@
 // Command routing. See SPEC.md section 11.
 import path from "node:path";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
+import { findTirion } from "./agents/tirionWriter.ts";
 import { loadConfig } from "./config.ts";
 import { killMutantJob } from "./jobs/killMutant.ts";
 import { mutateUnitJob } from "./jobs/mutateUnit.ts";
@@ -57,6 +58,10 @@ function checkValues(values: Record<string, unknown>): void {
 
 async function night(rootDir: string, values: Record<string, unknown>, output: Output): Promise<void> {
   const config = loadConfig({ rootDir });
+  // Better to stop now than to use up every mutant's attempts on a missing program.
+  if (config.writer === "tirion" && !findTirion(config.env)) {
+    throw new Error("cannot find tirion on PATH or in %LOCALAPPDATA%\\Programs\\tirion (or set writer to \"omega\")");
+  }
   const stop = new AbortController();
   // A second Ctrl+C finds no listener and ends the process at once.
   const onSigint = () => {

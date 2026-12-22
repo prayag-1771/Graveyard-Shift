@@ -1,0 +1,35 @@
+// Stands in for tirion: fake-tirion.cjs <mode> <tirion arguments...>, with the task on stdin.
+const fs = require("node:fs");
+const path = require("node:path");
+
+const [mode, ...args] = process.argv.slice(2);
+const target = args[args.indexOf("--cd") + 1];
+
+let task = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => (task += chunk));
+process.stdin.on("end", () => {
+  // Outside the target, so it does not count as something the writer touched.
+  fs.writeFileSync(path.join(target, "..", "tirion-saw.json"), JSON.stringify({ args, task, env: process.env, cwd: process.cwd() }));
+  if (mode === "hang") return setInterval(() => {}, 1000);
+  if (mode === "crash") {
+    process.stderr.write("something broke\n");
+    process.exit(1);
+  }
+  const result = (status, extra) =>
+    JSON.stringify({ session_id: "sess-1", final_text: "done", outcome: { status }, usage: { turn: {} }, ...extra });
+  if (mode === "limited") {
+    process.stdout.write(result("failed", { error: 'HTTP 429 RESOURCE_EXHAUSTED {"retryDelay": "7s"}' }));
+    process.exit(1);
+  }
+  const test = [
+    'const assert = require("node:assert");',
+    'const { add } = require("../src/math.js");',
+    "const test = (name, run) => run();",
+    'test("graveyard: ArithmeticOperator at L1 add returns the sum", () => assert.strictEqual(add(2, 3), 5));',
+    "",
+  ].join("\n");
+  fs.writeFileSync(path.join(target, "test", "math.graveyard.test.js"), test);
+  process.stdout.write(result(mode === "incomplete" ? "incomplete" : "completed"));
+  process.exitCode = mode === "incomplete" ? 1 : 0;
+});

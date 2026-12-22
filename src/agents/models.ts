@@ -7,6 +7,7 @@ import {
   type OmegaSpendBudgetPolicy,
 } from "@future-agi/omega-core";
 import type { Env, ModelPrice } from "../config.ts";
+import { RateLimitError, rateLimitDelayMs } from "./rateLimit.ts";
 
 /** The token ceiling of one agent run when its model has no price. */
 const MAX_RUN_TOKENS = 500_000;
@@ -30,10 +31,27 @@ export function spendPolicy(
   return { maxRunUsd: Math.max(remainingUsd, 0.01), priceTable: { [model.id]: price }, mode };
 }
 
-/** Reports what each call cost, so that spend counts even when the run fails later. */
-export function metered(model: ModelProvider, price: ModelPrice | undefined, spend: (usd: number) => void): ModelProvider {
+/**
+ * Reports what each call cost, so that spend counts even when the run fails later. Omega's
+ * workflow turns errors into text, so a rate limit is also reported here, while it is still typed;
+ * a later call that succeeds reports undefined.
+ */
+export function metered(
+  model: ModelProvider,
+  price: ModelPrice | undefined,
+  spend: (usd: number) => void,
+  rateLimited: (error: RateLimitError | undefined) => void = () => {},
+): ModelProvider {
   const generate: ModelProvider["generate"] = async (request) => {
-    const response = await model.generate(request);
+    let response;
+    try {
+      response = await model.generate(request);
+    } catch (error) {
+      const delay = rateLimitDelayMs(error);
+      if (delay !== undefined) rateLimited(new RateLimitError(model.id, delay));
+      throw error;
+    }
+    rateLimited(undefined);
     const { inputTokens = 0, outputTokens = 0, costUsd } = response.usage ?? {};
     const usd = costUsd ?? (price && priceTokensUsd(inputTokens, outputTokens, model.id, { [model.id]: price }));
     if (usd) spend(usd);

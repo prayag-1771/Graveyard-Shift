@@ -94,7 +94,6 @@ test("a killable mutant gets a verified test, committed once with its Mutant-Id"
   assert.equal(spent(), 0.002);
   assert.match(text("night-shift.log"), /killed math ArithmeticOperator at L1 \(test passes 3\/3\)/);
   assert.match(text("night-shift.log"), /no price for writer-model/);
-  assert.match(text("night-shift.log"), /tirion writer is not built yet/);
 
   // A rerun after the commit finds it and does nothing.
   const again = await run({ triageModel: triageModel(), writerModel: writerModel() });

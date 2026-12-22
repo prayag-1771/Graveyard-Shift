@@ -18,6 +18,8 @@ import {
 } from "@future-agi/omega-core";
 import { createModel, metered, registryOf, spendPolicy } from "../agents/models.ts";
 import { omegaWriter, type WriteRequest } from "../agents/omegaWriter.ts";
+import { RateLimitError } from "../agents/rateLimit.ts";
+import { tirionWriter, type TirionOptions } from "../agents/tirionWriter.ts";
 import { parseTriage, triageAgent, type Triage } from "../agents/triage.ts";
 import type { UnitConfig } from "../config.ts";
 import { moneySpent, readJson, writeJson, type JobHandler, type NightContext } from "../night.ts";
@@ -37,6 +39,8 @@ export interface KillMutantOptions {
   /** Default to the models named in the config. */
   triageModel?: ModelProvider;
   writerModel?: ModelProvider;
+  /** How to run the tirion writer. */
+  tirion?: TirionOptions;
   /** The single-mutant Stryker run. */
   runMutant?: typeof runSingleMutant;
 }
@@ -165,6 +169,8 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       return { verdict: "killed", commit: committed };
     }
 
+    // Set when the last model call was refused for its rate.
+    let limited: RateLimitError | undefined;
     const model = (role: "triage" | "writer") => {
       const given = role === "triage" ? options.triageModel : options.writerModel;
       const provider = given ?? createModel(config.models[role], config.env);
@@ -174,7 +180,7 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
         log.log("system", `no price for ${provider.id} in models.prices: its spend is not counted, runs are capped by tokens`);
       }
       return {
-        provider: metered(provider, price, context.spend),
+        provider: metered(provider, price, context.spend, (error) => (limited = error)),
         budget: () => spendPolicy(provider, price, context.budgetUsd - moneySpent(nightDir)),
       };
     };
@@ -191,9 +197,21 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
         graveyardFile,
         testCommand,
       };
-      if (config.writer === "tirion") log.log("system", "the tirion writer is not built yet: using the omega writer");
-      const writer = model("writer");
-      await omegaWriter(request, writer.provider, writer.budget());
+      if (config.writer === "omega") {
+        const writer = model("writer");
+        await omegaWriter(request, writer.provider, writer.budget());
+        return { skipped: false, reason: decision.reason };
+      }
+      try {
+        const run = await tirionWriter(request, config, {
+          ...options.tirion,
+          onSession: (sessionId) => log.log("hunter", `tirion session ${sessionId} for ${label}`, { key, sessionId }),
+        });
+        log.log("hunter", `tirion ${run.status} for ${label}`, { key, finalText: run.finalText, usage: run.usage });
+      } catch (error) {
+        if (error instanceof RateLimitError) limited = error;
+        throw error;
+      }
       return { skipped: false, reason: decision.reason };
     };
 
@@ -288,7 +306,10 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       // Every step is safe to run again after a kill, so no tool journal is kept.
       journal: false,
       onEvent: (event) => {
-        if (event.kind === "workflow.checkpointed" && event.checkpoint) writeJson(checkpointFile, event.checkpoint);
+        // Only completed steps: a failed run's last checkpoint must not replace the one to resume from.
+        if (event.kind === "workflow.checkpointed" && event.checkpoint?.phase === "after_superstep") {
+          writeJson(checkpointFile, event.checkpoint);
+        }
       },
     });
 
@@ -319,6 +340,11 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       }
       result = (run.output as unknown as { content: Verdict }).content;
     } catch (error) {
+      if (limited) {
+        // The checkpoint stays, so the deferred job does not repeat the calls that succeeded.
+        await resetFile(targetDir, graveyardFile);
+        throw limited;
+      }
       // After Ctrl+C the checkpoint and the test are kept for the next start.
       if (!signal?.aborted) await discard();
       throw error;

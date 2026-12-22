@@ -1,0 +1,125 @@
+// Tirion, run as a command-line subagent, writes the test. See SPEC.md section 10.
+import { statSync } from "node:fs";
+import path from "node:path";
+import { CommandSubagentRunner, createShellSubagentProfile, LocalSandbox } from "@future-agi/omega-core";
+import type { Env, SonarConfig } from "../config.ts";
+import type { WriteRequest } from "./omegaWriter.ts";
+import { delayFromText, RateLimitError } from "./rateLimit.ts";
+
+const TIMEOUT_MS = 600_000;
+const STDERR_CHARS = 1000;
+const PASSED_THROUGH = ["PATH", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TIRION_HOME"];
+
+export interface TirionOptions {
+  /** Defaults to the tirion executable found by findTirion. */
+  command?: string;
+  /** Put before Tirion's own arguments, for a stand-in that is a script. */
+  commandArgs?: string[];
+  timeoutMs?: number;
+}
+
+export interface TirionRun {
+  sessionId: string;
+  /** "completed", or "incomplete" when Tirion stopped early (the test may still be good). */
+  status: string;
+  finalText: string;
+  usage: unknown;
+}
+
+/** An environment variable; Windows names are not case-sensitive, and PATH is often "Path" there. */
+function variable(env: Env, name: string): string | undefined {
+  if (env[name] !== undefined || process.platform !== "win32") return env[name];
+  return Object.entries(env).find(([key]) => key.toUpperCase() === name.toUpperCase())?.[1];
+}
+
+/** The tirion executable on PATH, or in %LOCALAPPDATA%\Programs\tirion on Windows. */
+export function findTirion(env: Env): string | undefined {
+  const windows = process.platform === "win32";
+  const dirs = (variable(env, "PATH") ?? "").split(path.delimiter).filter((dir) => path.isAbsolute(dir));
+  const localAppData = variable(env, "LOCALAPPDATA");
+  if (windows && localAppData) dirs.push(path.join(localAppData, "Programs", "tirion"));
+  const name = windows ? "tirion.exe" : "tirion";
+  return dirs
+    .map((dir) => path.join(dir, name))
+    .find((file) => statSync(file, { throwIfNoEntry: false })?.isFile());
+}
+
+/** Only what Tirion needs. With Sonar configured, Vortex also reviews the test. */
+export function tirionEnv(env: Env, sonar?: SonarConfig): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const name of PASSED_THROUGH) {
+    const value = variable(env, name);
+    if (value !== undefined) result[name] = value;
+  }
+  const token = env.TIRION_VORTEX_TOKEN || env.SONAR_TOKEN;
+  if (sonar && token) {
+    result.TIRION_VORTEX_TOKEN = token;
+    result.TIRION_VORTEX_CLOUD = sonar.cloud;
+    result.TIRION_VORTEX_ORGANIZATION = sonar.organization;
+    result.TIRION_VORTEX_PROJECT = sonar.projectKey;
+  }
+  return result;
+}
+
+interface ResultJson {
+  final_text?: string | null;
+  outcome?: { status?: string; reason?: string };
+  session_id?: string | null;
+  usage?: unknown;
+  error?: unknown;
+}
+
+function parseResult(stdout: string): ResultJson | undefined {
+  const text = stdout.trim();
+  for (const candidate of [text, text.slice(text.lastIndexOf("\n") + 1)]) {
+    try {
+      const value: unknown = JSON.parse(candidate);
+      if (typeof value === "object" && value !== null) return value as ResultJson;
+    } catch {
+      // Not this one.
+    }
+  }
+  return undefined;
+}
+
+export async function tirionWriter(
+  request: WriteRequest,
+  config: { env: Env; sonar?: SonarConfig },
+  options: TirionOptions & { onSession?: (sessionId: string) => void } = {},
+): Promise<TirionRun> {
+  const command = options.command ?? findTirion(config.env);
+  if (command === undefined) throw new Error("Cannot find tirion on PATH or in %LOCALAPPDATA%\\Programs\\tirion");
+  const profile = createShellSubagentProfile({
+    command,
+    args: [
+      ...(options.commandArgs ?? []),
+      ...["--cd", request.targetDir, "--prompt", "-", "--mode", "build", "--access", "workspace"],
+      ...["--prompt-permission-mode", "auto-approve-ask", "--format", "result-json"],
+      ...["--timeout", "540", "--max-model-requests", "25"],
+    ],
+    env: tirionEnv(config.env, config.sonar),
+    timeoutMs: options.timeoutMs ?? TIMEOUT_MS,
+  });
+  const sandbox = new LocalSandbox({
+    mode: "local",
+    root: request.targetDir,
+    inheritEnv: false,
+    // TEMP stays the one passed in, not a directory of the sandbox's own.
+    tempDirectory: "shared",
+  });
+  const run = await new CommandSubagentRunner().run({ task: request.task, profile, sandbox });
+
+  const result = parseResult(run.stdout);
+  const sessionId = result?.session_id ?? "";
+  if (sessionId) options.onSession?.(sessionId);
+  if (run.timedOut) throw new Error(`tirion timed out after ${Math.ceil(run.timeoutMs / 1000)} s`);
+
+  const status = result?.outcome?.status;
+  if (status === "incomplete" || (status === "completed" && run.exitCode === 0)) {
+    return { sessionId, status, finalText: result?.final_text ?? "", usage: result?.usage };
+  }
+  const reported = result?.error ? JSON.stringify(result.error) : run.stderr.trim().slice(-STDERR_CHARS);
+  const delay = delayFromText(reported);
+  if (delay !== undefined) throw new RateLimitError("tirion", delay);
+  throw new Error(`tirion failed (exit ${run.exitCode}, ${status ?? "no result"}): ${reported}`);
+}
