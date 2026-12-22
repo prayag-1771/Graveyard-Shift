@@ -18,7 +18,7 @@ export const HELP = `Graveyard Shift: mutation testing overnight.
 Usage: node src/cli.ts <command> [options]
 
 Commands:
-  setup-fork                               Add the Sonar workflow to the fork's base branch, once
+  setup-fork [--force]                     Add the Sonar workflow to the fork's base branch, once
   plan                                     Print the ranked units and tonight's work; changes nothing
   night [--until HH:MM] [--budget-usd N]   Run (or resume) tonight's shift
   status                                   Queue counts, current job, money spent
@@ -31,6 +31,8 @@ Options:
                                            graveyard/night-<name> instead of today's date
   --config <path>                          Any command: load this config file instead of
                                            ./graveyard.config.json
+  --force                                  setup-fork: rewrite the two files on the fork when they
+                                           differ from the template
   -h, --help                               Show this help
 `;
 
@@ -39,7 +41,7 @@ const NIGHT: ParseArgsOptionsConfig = { ...CONFIG, night: { type: "string" } };
 const UNITS: ParseArgsOptionsConfig = { ...NIGHT, units: { type: "string" } };
 
 const COMMANDS: Record<string, ParseArgsOptionsConfig> = {
-  "setup-fork": CONFIG,
+  "setup-fork": { ...CONFIG, force: { type: "boolean" } },
   plan: UNITS,
   night: { ...UNITS, until: { type: "string" }, "budget-usd": { type: "string" } },
   status: UNITS,
@@ -185,13 +187,18 @@ function report(rootDir: string, values: Record<string, unknown>, output: Output
 
 async function fork(rootDir: string, values: Record<string, unknown>, output: Output): Promise<void> {
   const { config } = load(rootDir, values);
-  const added = await setupFork(config);
-  if (added.length === 0) {
-    output.out("The fork is already set up.");
+  const force = values.force === true;
+  const written = await setupFork(config, { force });
+  if (written.length === 0) {
+    output.out(
+      force
+        ? "The fork's files already match the template."
+        : "The fork is already set up. Use --force to rewrite files that differ from the template.",
+    );
     return;
   }
   output.out(
-    `Added ${added.join(" and ")} to ${config.target.baseBranch}.\n` +
+    `Wrote ${written.join(" and ")} to ${config.target.baseBranch}.\n` +
       "On GitHub, enable Actions on the fork and add the SONAR_TOKEN secret. " +
       "In SonarQube Cloud, turn Automatic Analysis off for the project.",
   );

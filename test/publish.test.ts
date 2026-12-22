@@ -318,11 +318,44 @@ test("setup-fork adds the Sonar files to the fork's base branch once", async (t)
   const workflow = await show(".github/workflows/sonar.yml");
   assert.match(workflow, /branches: \["dev"\]/);
   assert.match(workflow, /SONAR_TOKEN: \$\{\{ secrets\.SONAR_TOKEN \}\}/);
+  // Failing tests of the target's own must not stop the analysis.
+  assert.match(workflow, /# The analysis must still run[\s\S]*run: npx jest .*\n {8}continue-on-error: true\n/);
   assert.deepEqual(await setupFork(config), []);
   assert.equal((await git(config.target.repo, ["rev-list", "--count", "dev"])).trim(), "2");
 
   config.target = { ...config.target, repo: config.target.upstream };
   await assert.rejects(setupFork(config), /only changes the fork/);
+});
+
+test("setup-fork --force rewrites only the files that differ from the template", async (t) => {
+  const dir = project(t, ["a"]);
+  const config = projectConfig(dir);
+  const fork = await makeFork(dir);
+  config.target = { ...config.target, repo: fork, baseBranch: "dev" };
+  await setupFork(config);
+  const workflow = ".github/workflows/sonar.yml";
+  const show = (file: string) => git(fork, ["show", `dev:${file}`]);
+  const template = await show(workflow);
+  const commits = async () => (await git(fork, ["rev-list", "--count", "dev"])).trim();
+
+  // Someone else's version of one of the two files.
+  const other = path.join(dir, "other");
+  await git(dir, ["clone", "--quiet", fork, other]);
+  writeFileSync(path.join(other, workflow), "name: old\n");
+  await git(other, ["commit", "--quiet", "-a", "-m", "edit"]);
+  await git(other, ["push", "--quiet", "origin", "dev"]);
+
+  assert.deepEqual(await setupFork(config), []);
+  assert.equal(await show(workflow), "name: old\n");
+  assert.deepEqual(await setupFork(config, { force: true }), [workflow]);
+  assert.equal(await show(workflow), template);
+  assert.equal(await show("README.md"), "fork\n");
+  assert.equal(await commits(), "4");
+  assert.deepEqual(await setupFork(config, { force: true }), []);
+  assert.equal(await commits(), "4");
+
+  config.target = { ...config.target, repo: config.target.upstream };
+  await assert.rejects(setupFork(config, { force: true }), /only changes the fork/);
 });
 
 test("rescoring runs the graveyard tests too and stores the after score", async (t) => {

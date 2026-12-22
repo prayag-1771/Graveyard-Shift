@@ -58,7 +58,11 @@ test("tirion gets the spec's arguments, the task on stdin and only the listed va
   ];
   const extra = Object.keys(seen.env).filter((name) => !listed.includes(name) && !basics.includes(name.toUpperCase()));
   // The sandbox marks the processes it starts, so that it can end them.
-  assert.deepEqual(extra.filter((name) => name !== "_OMEGA_SBX_REAP_ID"), []);
+  const added = ["_OMEGA_SBX_REAP_ID"];
+  // Under coverage (npm run test:coverage) Node itself gives every child process NODE_V8_COVERAGE,
+  // whatever environment it is spawned with, so it is not a leak in our allowlist.
+  if (process.env.NODE_V8_COVERAGE !== undefined) added.push("NODE_V8_COVERAGE");
+  assert.deepEqual(extra.filter((name) => !added.includes(name)), []);
   assert.doesNotMatch(JSON.stringify(seen.env), /sonar-secret|gemini-secret|leaked/);
 });
 

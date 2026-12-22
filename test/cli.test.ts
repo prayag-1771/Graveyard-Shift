@@ -40,6 +40,7 @@ test("usage errors exit 2", async () => {
     ["toString"],
     ["plan", "--until", "07:30"],
     ["plan", "extra"],
+    ["plan", "--force"],
     ["night", "--until", "7am"],
     ["night", "--budget-usd", "0"],
     ["report", "--night", "../yesterday"],
