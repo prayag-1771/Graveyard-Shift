@@ -118,7 +118,7 @@ export function listNights(runsDir: string): string[] {
   if (!existsSync(runsDir)) return [];
   return readdirSync(runsDir)
     .filter((name) => /^\d{4}-\d{2}-\d{2}$/.test(name))
-    .sort();
+    .sort((a, b) => a.localeCompare(b));
 }
 
 /**

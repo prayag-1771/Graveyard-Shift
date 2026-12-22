@@ -22,10 +22,17 @@ export function triageAgent(model: string): OmegaAgent {
   return agent({ id: "triage", name: "Triage", instructions: INSTRUCTIONS, model, tools: [] });
 }
 
+/** The reply without the ``` fence some models put around JSON. Plain string checks: linear time. */
+function unfence(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("```") || !trimmed.endsWith("```")) return trimmed;
+  const body = trimmed.slice(3, -3);
+  return (body.startsWith("json") ? body.slice(4) : body).trim();
+}
+
 export function parseTriage(text: string): Triage {
   try {
-    const fenced = /^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$/.exec(text);
-    const { verdict, reason, hint } = JSON.parse(fenced?.[1] ?? text) as Record<string, unknown>;
+    const { verdict, reason, hint } = JSON.parse(unfence(text)) as Record<string, unknown>;
     if ((verdict === "killable" || verdict === "equivalent") && typeof reason === "string" && typeof hint === "string") {
       return { verdict, reason, hint };
     }

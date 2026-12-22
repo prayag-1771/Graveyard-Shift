@@ -121,8 +121,9 @@ export function writerTask(context: ReturnType<typeof mutantContext>, triage: Tr
   return parts.join("\n\n");
 }
 
-function testNames(code: string): string[] {
-  return [...code.matchAll(/\b(?:test|it)\(\s*(['"`])(graveyard: (?:\\.|(?!\1).)*)\1/g)].map((match) => match[2]!);
+export function testNames(code: string): string[] {
+  // A backslash can only start an escape, so there is one way to read a name and no backtracking.
+  return [...code.matchAll(/\b(?:test|it)\(\s*(['"`])(graveyard: (?:\\.|(?!\1|\\).)*)\1/g)].map((match) => match[2]!);
 }
 
 async function committedText(repo: string, file: string): Promise<string> {

@@ -188,6 +188,11 @@ test("GitHub is never pointed at the upstream repository", async () => {
   );
   assert.equal(repoSlug("git@github.com:Me/Repo.git"), "me/repo");
   assert.equal(repoSlug("C:\\some\\dir"), undefined);
+  assert.equal(repoSlug("https://github.com/me/repo/"), "me/repo");
+  assert.equal(repoSlug("https://github.com/me/repo.git/"), "me/repo");
+  for (const url of ["https://github.com/me", "https://github.com/me/repo/tree", "https://github.community/me/repo"]) {
+    assert.equal(repoSlug(url), undefined, url);
+  }
   assert.equal(await githubToken({ GITHUB_TOKEN: "from-env" }), "from-env");
 });
 

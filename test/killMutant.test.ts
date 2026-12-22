@@ -11,7 +11,7 @@ import { metered, spendPolicy } from "../src/agents/models.ts";
 import { insideTarget, omegaWriter } from "../src/agents/omegaWriter.ts";
 import { parseTriage } from "../src/agents/triage.ts";
 import { validateConfig } from "../src/config.ts";
-import { keyHash, killMutantJob, originalText, type KillMutantOptions } from "../src/jobs/killMutant.ts";
+import { keyHash, killMutantJob, originalText, testNames, type KillMutantOptions } from "../src/jobs/killMutant.ts";
 import { createNightLog } from "../src/log.ts";
 import { moneySpent, type NightContext } from "../src/night.ts";
 import { enqueueKillMutant, openQueue } from "../src/queue.ts";
@@ -203,6 +203,17 @@ test("invalid triage output counts as killable", () => {
   const valid = { verdict: "equivalent", reason: "same", hint: "" };
   assert.deepEqual(parseTriage(JSON.stringify(valid)), valid);
   assert.deepEqual(parseTriage("```json\n" + JSON.stringify(valid) + "\n```"), valid);
+});
+
+test("long adversarial input is parsed quickly", () => {
+  const started = performance.now();
+  const spaces = " ".repeat(100_000);
+  assert.equal(parseTriage("```" + spaces + "x").reason, "triage output invalid");
+  assert.equal(parseTriage("```json" + spaces + "```" + spaces + "x").reason, "triage output invalid");
+  // An unterminated name full of backslashes.
+  assert.deepEqual(testNames("test('graveyard: " + "\\".repeat(10_000) + "\n"), []);
+  assert.ok(performance.now() - started < 1000);
+  assert.deepEqual(testNames("test('graveyard: it\\'s \\\\ kept', f)"), ["graveyard: it\\'s \\\\ kept"]);
 });
 
 test("the writer's reads stay inside the target", async (t) => {

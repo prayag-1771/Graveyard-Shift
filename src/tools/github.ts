@@ -14,7 +14,15 @@ export interface PullRequest {
 
 /** "owner/repo" in lower case for a GitHub URL, undefined for anything else. */
 export function repoSlug(url: string): string | undefined {
-  return /github\.com[/:]([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(url)?.slice(1).join("/").toLowerCase();
+  // Split rather than matched: a pattern for this backtracks super-linearly.
+  const host = "github.com";
+  const at = url.indexOf(host);
+  if (at < 0 || !["/", ":"].includes(url.charAt(at + host.length))) return undefined;
+  let path = url.slice(at + host.length + 1);
+  if (path.endsWith("/")) path = path.slice(0, -1);
+  if (path.endsWith(".git")) path = path.slice(0, -".git".length);
+  const [owner, repo, ...rest] = path.split("/");
+  return owner && repo && rest.length === 0 ? `${owner}/${repo}`.toLowerCase() : undefined;
 }
 
 /** GITHUB_TOKEN, or the token the gh CLI is signed in with. */
