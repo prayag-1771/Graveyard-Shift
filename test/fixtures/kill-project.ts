@@ -23,7 +23,8 @@ export const testName = "graveyard: ArithmeticOperator at L1 add returns the sum
 export const goodTest = `const assert = require("node:assert");
 const { add } = require("../src/math.js");
 const test = (name, run) => run();
-test("${testName}", () => assert.strictEqual(add(2, 3), 5));
+const expect = (actual) => ({ toBe: (expected) => assert.strictEqual(actual, expected) });
+test("${testName}", () => expect(add(2, 3)).toBe(5));
 `;
 
 export async function makeTarget(): Promise<string> {

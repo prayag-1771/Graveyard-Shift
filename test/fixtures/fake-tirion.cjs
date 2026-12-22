@@ -10,7 +10,9 @@ process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => (task += chunk));
 process.stdin.on("end", () => {
   // Outside the target, so it does not count as something the writer touched.
-  fs.writeFileSync(path.join(target, "..", "tirion-saw.json"), JSON.stringify({ args, task, env: process.env, cwd: process.cwd() }));
+  const review = task.includes('"sonarIssues"');
+  const saw = review ? "tirion-review-saw.json" : "tirion-saw.json";
+  fs.writeFileSync(path.join(target, "..", saw), JSON.stringify({ args, task, env: process.env, cwd: process.cwd() }));
   if (mode === "hang") return setInterval(() => {}, 1000);
   if (mode === "crash") {
     process.stderr.write("something broke\n");
@@ -26,6 +28,13 @@ process.stdin.on("end", () => {
     process.stderr.write("error: quota exhausted; resets in 3h 50m (2026-12-23 05:10)\n");
     process.stdout.write(result("failed"));
     process.exit(1);
+  }
+  if (review) {
+    const verdict = mode === "revise" || mode === "sonar" ? "revise" : "approve";
+    const notes = verdict === "revise" ? "name the bug" : "";
+    const sonarIssues = mode === "sonar" ? ["javascript:S1481 unused variable"] : [];
+    process.stdout.write(result("completed", { final_text: JSON.stringify({ verdict, notes, sonarIssues }) }));
+    return;
   }
   // Triage runs in ask mode and only answers.
   if (args[args.indexOf("--mode") + 1] === "ask" && (mode === "ok" || mode === "equivalent")) {
@@ -51,7 +60,8 @@ process.stdin.on("end", () => {
     'const assert = require("node:assert");',
     'const { add } = require("../src/math.js");',
     "const test = (name, run) => run();",
-    'test("graveyard: ArithmeticOperator at L1 add returns the sum", () => assert.strictEqual(add(2, 3), 5));',
+    "const expect = (actual) => ({ toBe: (expected) => assert.strictEqual(actual, expected) });",
+    'test("graveyard: ArithmeticOperator at L1 add returns the sum", () => expect(add(2, 3)).toBe(5));',
     "",
   ].join("\n");
   fs.writeFileSync(path.join(target, "test", "math.graveyard.test.js"), test);

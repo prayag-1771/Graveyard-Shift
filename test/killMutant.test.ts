@@ -83,7 +83,8 @@ test("a killable mutant gets a verified test, committed once with its Mutant-Id"
   const messages = await commits();
   assert.equal(messages.length, 2);
   assert.ok(
-    messages[0]!.trim().endsWith(`add returns the sum\n\nMutant-Id: ${key}`) &&
+    // No reviewer is to be had here, so lint alone decided.
+    messages[0]!.trim().endsWith(`add returns the sum\n\nReview: skipped (no reviewer free)\n\nMutant-Id: ${key}`) &&
       messages[0]!.includes("test(math): kill ArithmeticOperator mutant at L1"),
     messages[0],
   );

@@ -177,7 +177,8 @@ test("tirion answers triage when the models before it are not free", async (t) =
   assert.match(JSON.stringify(writer.requests[0]!.messages), /Hint: ask tirion/);
   assert.equal(readWriterRecord(nightDir, mutantKey(mutant)).costUsd, 0.25);
   assert.deepEqual(spent.map((usd) => usd.toFixed(2)), ["0.05"]);
-  assert.equal(readModelUse(nightDir).get("tirion")?.calls, 1);
+  // Triage, then the review of the Omega writer's test.
+  assert.equal(readModelUse(nightDir).get("tirion")?.calls, 2);
 });
 
 test("tirion's equivalent verdict is a triage answer", async (t) => {

@@ -1,6 +1,6 @@
 // Job: the eight-step workflow that writes, verifies and commits a test for one mutant. SPEC.md section 7.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   AgentWorkflowRunner,
@@ -22,7 +22,9 @@ import { ModelQuota, usedUpForMs } from "../agents/quota.ts";
 import { omegaWriter, type WriteRequest } from "../agents/omegaWriter.ts";
 import { clearOutages, OUTAGE_LIMIT, OutageError, outageDelayMs, readOutages, writeOutages } from "../agents/outage.ts";
 import { DeferredError, RateLimitError } from "../agents/rateLimit.ts";
-import { tirionTriage, tirionWriter, type TirionOptions, type TirionRunOptions } from "../agents/tirionWriter.ts";
+import { findTirion, tirionAsk, tirionWriter, type TirionOptions, type TirionRunOptions } from "../agents/tirionWriter.ts";
+import { parseReview, reviewerAgent, type Review } from "../agents/reviewer.ts";
+import { tirionReviewer } from "../agents/tirionReviewer.ts";
 import { parseProbes, proberAgent, proberQuestion, type ProbeRound } from "../agents/prober.ts";
 import { parseTriage, triageAgent, triageTask, type Triage } from "../agents/triage.ts";
 import { modelList, WITNESS_DEFAULTS, type Rung, type UnitConfig } from "../config.ts";
@@ -32,6 +34,7 @@ import { graveyardPath } from "../state/hashes.ts";
 import { changedPaths, commitFile, findCommitByTrailer, git, resetFile } from "../tools/git.ts";
 import { readEvidence, runProbe, writeEvidence, type Witness } from "../tools/probe.ts";
 import { commandLine, mutantKey, runSingleMutant, type Mutant } from "../tools/stryker.ts";
+import { lintAddedTests } from "../tools/testLint.ts";
 import { runUnderEnvs } from "../tools/testRunner.ts";
 
 export const STEPS = ["input", "context", "witness", "triage", "write", "verify", "review", "commit"] as const;
@@ -47,6 +50,7 @@ export interface KillMutantOptions {
   writerModel?: ModelProvider;
   writerStrongModel?: ModelProvider;
   proberModel?: ModelProvider;
+  reviewerModel?: ModelProvider;
   /** Builds the provider of a model named in the config. */
   createModel?: (name: string) => ModelProvider;
   /** How to run the tirion writer. */
@@ -66,7 +70,8 @@ export interface Failure {
 type Verdict =
   | { skipped: true; reason: string }
   | { skipped: false; ok: false; reason: string; testCode: string }
-  | { skipped: false; ok: true; testName: string; bug: string; testCode: string; commit?: string };
+  /** `note` goes into the commit body. */
+  | { skipped: false; ok: true; testName: string; bug: string; testCode: string; note?: string; commit?: string };
 
 export { graveyardPath };
 
@@ -180,6 +185,8 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
     const graveyardFiles = new Set(config.units.map((other) => graveyardPath(config.target.graveyardFile, other)));
     const checkpointFile = path.join(nightDir, "checkpoints", `${hash}.json`);
     const attemptsFile = path.join(nightDir, "attempts", `${hash}.json`);
+    /** The committed graveyard file a verified test was added to. */
+    const verifiedFile = path.join(nightDir, "verified", `${hash}.json`);
     mkdirSync(path.dirname(checkpointFile), { recursive: true });
     mkdirSync(path.dirname(attemptsFile), { recursive: true });
     const failures = () => readJson<Failure[]>(attemptsFile) ?? [];
@@ -212,7 +219,7 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       context.spend(usd);
       updateWriterRecord(nightDir, key, { addUsd: usd });
     };
-    type Role = "triage" | "writer" | "writerStrong" | "prober";
+    type Role = "triage" | "writer" | "writerStrong" | "prober" | "reviewer";
     const namesFor = (role: Role) => {
       const given = options[`${role}Model`];
       return given ? [given.id] : modelList(config.models[role]!);
@@ -336,7 +343,7 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
           name === "tirion"
             ? await onTirion("triage", names, async () => {
                 const request = { task: triageTask(question), targetDir };
-                return (await tirionTriage(request, config, tirionOptions)).finalText;
+                return (await tirionAsk(request, config, tirionOptions)).finalText;
               })
             : await onModels("triage", [name], async (model, spendBudget) => {
                 // Spend is counted in generate(), so calls must not stream.
@@ -426,6 +433,10 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
         return fail(`the test passed ${runs.passedRuns}/${runs.totalRuns} runs on the original code:\n${output}`);
       }
 
+      const existingTest = readText(path.join(targetDir, unit.tests[0]!));
+      const lint = lintAddedTests(before, testCode, { existingTest, clockNames: [config.target.name, "moment"] });
+      if (lint !== undefined) return fail(lint);
+
       const dir = path.join(nightDir, "stryker");
       mkdirSync(dir, { recursive: true });
       const status = await runMutant({
@@ -440,6 +451,8 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
         mutant,
         graveyardFile,
       });
+      mkdirSync(path.dirname(verifiedFile), { recursive: true });
+      writeJson(verifiedFile, { base: keyHash(before) });
       if (status !== "Killed") return fail(`Stryker reports the mutant as ${status ?? "not found"}, not Killed`);
 
       const testName = names.find((name) => !testNames(before).includes(name)) ?? "";
@@ -448,12 +461,77 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       return { skipped: false, ok: true, testName, bug, testCode };
     };
 
+    /**
+     * A test an Omega writer wrote goes to Tirion, or to the Omega reviewer when Tirion is not to be
+     * had; a test Tirion wrote goes to the Omega reviewer. With none free, lint has already decided.
+     */
+    const review = async (args: JsonObject): Promise<Verdict> => {
+      const verdict = args.content as unknown as Verdict;
+      if (verdict.skipped || !verdict.ok) return verdict;
+      // A deferral resets the graveyard file, and Tirion reads it from disk.
+      writeFileSync(path.join(targetDir, graveyardFile), verdict.testCode);
+
+      const omega = options.reviewerModel || config.models.reviewer !== undefined ? namesFor("reviewer") : [];
+      const tirion =
+        readWriterRecord(nightDir, key).writer !== "tirion" &&
+        (options.tirion?.command ?? findTirion(config.env)) !== undefined &&
+        quota.isFree("tirion");
+      const { file, line, mutator, original, mutated, existingTest, existingTestFile } = describe();
+      const { witness } = readEvidence(nightDir, key);
+      const question = JSON.stringify({
+        testName: verdict.testName,
+        graveyardFile,
+        test: verdict.testCode,
+        mutant: { file, line, mutator, original, mutated },
+        ...(witness && { witness }),
+        existingTestFile,
+        existingTest,
+      });
+
+      const askTirion = () =>
+        onTirion("reviewer", ["tirion", ...omega], async () => {
+          const request = { question, graveyardFile, targetDir };
+          return (await tirionReviewer(request, config, tirionOptions)).finalText;
+        });
+      const askOmega = () =>
+        onModels("reviewer", omega, async (model, spendBudget) => {
+          // Spend is counted in generate(), so calls must not stream.
+          const runtime = new OmegaRuntime({ ...traced, providers: registryOf(model), spendBudget, streaming: "off" });
+          return String((await runtime.run(reviewerAgent(model.id).spec, { input: question, sessionId })).content);
+        });
+
+      let answer: Review | undefined;
+      let skipped = "no reviewer free";
+      for (const ask of [...(tirion ? [askTirion] : []), ...(omega.some(free) ? [askOmega] : [])]) {
+        const reply = await ask();
+        if (reply === undefined) continue;
+        answer = parseReview(reply);
+        if (answer) break;
+        skipped = "no readable verdict";
+      }
+      if (!answer) {
+        log.log("hunter", `review skipped for ${label}: ${skipped}`, { key });
+        return { ...verdict, note: `Review: skipped (${skipped})` };
+      }
+      log.log("hunter", `review of ${label}: ${answer.verdict}`, { key, review: answer });
+      if (answer.verdict === "approve") return verdict;
+      // One line, so that nothing in it can pass for a Mutant-Id trailer of the commit.
+      const notes = answer.notes.replace(/\s+/g, " ").trim();
+      if (item.attempts >= item.maxAttempts && answer.sonarIssues.length === 0) {
+        return { ...verdict, note: `Reviewer notes: ${notes}` };
+      }
+      const issues = answer.sonarIssues.map((issue) => (typeof issue === "string" ? issue : JSON.stringify(issue)));
+      const reason = `reviewer: ${notes}${issues.length > 0 ? ` (SonarQube: ${issues.join("; ")})` : ""}`;
+      return { skipped: false, ok: false, reason, testCode: verdict.testCode };
+    };
+
     const commit = async (args: JsonObject): Promise<Verdict> => {
       const verdict = args.content as unknown as Verdict;
       if (verdict.skipped || !verdict.ok) return verdict;
       const message =
         `test(${unit.name}): kill ${mutant.mutatorName} mutant at L${mutant.location.start.line}\n\n` +
-        `${verdict.bug}\n\n${trailer}\n`;
+        `${verdict.bug}\n\n${verdict.note ? `${verdict.note}\n\n` : ""}${trailer}\n`;
+      writeFileSync(path.join(targetDir, graveyardFile), verdict.testCode);
       const hashOfCommit = (await findCommitByTrailer(targetDir, trailer)) ?? (await commitFile(targetDir, graveyardFile, message));
       return { ...verdict, commit: hashOfCommit };
     };
@@ -471,8 +549,7 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
           : step("triage", decide),
         step("write", write),
         step("verify", verify),
-        // Test review (section 18) is not built yet: the verdict passes through.
-        step("review", async (args) => args.content as JsonObject),
+        step("review", review),
         step("commit", commit),
         outputStep("result"),
       ],
@@ -502,7 +579,12 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
     // A checkpoint with nothing left to run belongs to an attempt that is over. One from before
     // the witness step is of another graph; starting over repeats only what is safe to repeat.
     const current = saved?.completedNodeIds.includes("witness") || saved?.nextNodeIds[0] === "witness";
-    const resumable = saved && saved.nextNodeIds.length > 0 && current ? saved : undefined;
+    let resumable = saved && saved.nextNodeIds.length > 0 && current ? saved : undefined;
+    // A verified test is the whole file: if another test was committed to it since, start over.
+    if (resumable && ["review", "commit"].includes(resumable.nextNodeIds[0]!)) {
+      const base = keyHash(await committedText(targetDir, graveyardFile));
+      if (readJson<{ base: string }>(verifiedFile)?.base !== base) resumable = undefined;
+    }
     if (resumable) {
       const next = STEPS.indexOf(resumable.nextNodeIds[0] as (typeof STEPS)[number]);
       if (next >= 0) log.log("system", `picked up again from step ${next + 1} of ${STEPS.length} (${STEPS[next]}) for ${label}`);

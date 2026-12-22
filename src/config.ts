@@ -58,6 +58,8 @@ export interface ModelsConfig {
   writerStrong?: ModelChoice;
   /** Absent means no witness search. */
   prober?: ModelChoice;
+  /** The Omega reviewer of tests; absent means there is none. */
+  reviewer?: ModelChoice;
   /** By "provider:model". Without a price a model's spend cannot be counted in USD. */
   prices?: Record<string, ModelPrice>;
 }
@@ -318,7 +320,7 @@ export function validateConfig(raw: unknown, source = "graveyard.config.json"): 
   const stryker = v.object(raw.stryker, "stryker");
   const models = v.object(raw.models, "models");
   const github = v.object(raw.github, "github");
-  const model = (name: "triage" | "writer" | "writerStrong" | "prober"): ModelChoice => {
+  const model = (name: "triage" | "writer" | "writerStrong" | "prober" | "reviewer"): ModelChoice => {
     const one = (value: unknown, field: string) => {
       if (value !== "tirion") return v.matching(value, field, /^[\w-]+:\S+$/, 'a "provider:model" string');
       if (name !== "triage") v.errors.push(`${field}: "tirion" is allowed only in models.triage`);
@@ -353,6 +355,7 @@ export function validateConfig(raw: unknown, source = "graveyard.config.json"): 
     config.models.writerStrong = model("writerStrong");
   }
   if (models.prober !== undefined) config.models.prober = model("prober");
+  if (models.reviewer !== undefined) config.models.reviewer = model("reviewer");
   if (raw.witness !== undefined) {
     const { rounds = WITNESS_DEFAULTS.rounds, timeoutMs = WITNESS_DEFAULTS.timeoutMs } = v.object(raw.witness, "witness");
     config.witness = {

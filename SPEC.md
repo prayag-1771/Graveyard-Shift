@@ -552,6 +552,10 @@ After **verify** passes, the **review** step runs, then **commit**.
    `reviewer: <notes>`; the next attempt's writer sees the notes and the rejected test. On the last
    attempt, a `revise` with no `sonarIssues` is accepted and the notes go into the commit body,
    because a verified test with a style note is still worth a human's look.
+4. **When a reviewer is not free.** `models.reviewer` is a role with fallbacks (section 10). When
+   `tirion` is used up, a test written by an Omega writer goes to the Omega reviewer instead. When no
+   reviewer is free at all, lint alone decides, and the commit body says `Review: skipped (no
+   reviewer free)`. Verification already proved the test kills the mutant; review is about style.
 
 ## 19. Parallel workers
 

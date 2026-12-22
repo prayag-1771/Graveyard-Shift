@@ -120,18 +120,19 @@ const WRITER_ARGS = [
   ...["--timeout", "540", "--max-model-requests", "25"],
 ];
 /** Ask mode reads and answers; it changes nothing. */
-const TRIAGE_ARGS = ["--mode", "ask", "--access", "workspace", "--format", "result-json"];
+const ASK_ARGS = ["--mode", "ask", "--access", "workspace", "--format", "result-json"];
 
 export function tirionWriter(request: WriteRequest, config: TirionSettings, options: TirionRunOptions = {}): Promise<TirionRun> {
   return runTirion(request, WRITER_ARGS, config, options);
 }
 
-export function tirionTriage(
+/** A question answered without changing anything: triage and test review. */
+export function tirionAsk(
   request: { task: string; targetDir: string },
   config: TirionSettings,
   options: TirionRunOptions = {},
 ): Promise<TirionRun> {
-  return runTirion(request, TRIAGE_ARGS, config, options);
+  return runTirion(request, ASK_ARGS, config, options);
 }
 
 async function runTirion(
