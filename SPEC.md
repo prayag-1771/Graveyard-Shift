@@ -3,6 +3,9 @@
 This is the spec the crew is built from. Tirion builds from it phase by phase (see [BUILD_PROMPTS.md](BUILD_PROMPTS.md)).
 Read the whole file before writing code.
 
+Sections 1 to 14 are the core crew (phases 0 to 6). Sections 15 to 25 are the full version
+(phases 7 to 15). They extend the core without breaking it: after every phase, `night` still works.
+
 ## 1. What it does
 
 Code coverage says which lines your tests run, not whether they would catch a bug. Mutation testing
@@ -96,7 +99,7 @@ after a kill rebuilds its state.
 | kind | idempotencyKey | payload | priority |
 |---|---|---|---|
 | `mutate-unit` | `unit:<source path>` | `{ unit }` | from the Sonar rank (section 9) |
-| `kill-mutant` | `mutant:<source path>:<line>:<col>:<mutatorName>:<sha1(replacement)[0..8]>` | `{ unit, mutant }` | the unit's priority |
+| `kill-mutant` | `mutant:<source path>:<startLine>:<startCol>-<endLine>:<endCol>:<mutatorName>:<sha1(replacement)[0..8]>` | `{ unit, mutant }` | the unit's priority |
 | `rescore-unit` | `rescore:<source path>` | `{ unit }` | `low` |
 
 - **Heartbeat:** while a job runs, renew its lease every 10 s with `renewLease`. Stryker runs take
@@ -294,3 +297,251 @@ readable on a phone). Sections, in order:
   checks that finished steps did not run again and that there is no duplicate commit.
 - `night` runs on the real dayjs fork for 6 hours or more without anyone touching it. The log and
   morning report go in `runs/<night>/`.
+
+---
+
+# Full version
+
+## 15. What the full version adds
+
+The core crew kills survivors one at a time with one writer. The full version is what a team would
+install and leave running every night for months:
+
+| Section | Adds | Why a team needs it |
+|---|---|---|
+| 16 | A ledger that outlives a night, incremental nights, a writer ladder | The second night costs a fraction of the first. Nothing is retried blindly. |
+| 17 | Witness search: find an input where the original and the mutant differ, before writing | Tests are written from a concrete failing case, not a guess. "Equivalent" comes with evidence. |
+| 18 | Test review: mechanical lint, an Omega reviewer agent, Tirion with SonarQube checks as a second reviewer | Tests a human would approve, not tests that merely pass. |
+| 19 | Parallel workers in their own git worktrees | More kills per night on the same machine. |
+| 20 | A live dashboard | Anyone can see what the crew is doing without reading logs. |
+| 21 | A fleet: several targets in one night | One install covers a team's repos. |
+| 22 | Scheduling and resume on boot | Starts by itself every night; a power cut costs minutes, not the night. |
+| 23 | An evaluation harness and an ablation | Numbers that show the crew works, and which parts matter. |
+| 24 | A second mutation engine (Python, mutmut) | Not tied to one language. |
+
+New files (in addition to section 5):
+
+```
+src/state/ledger.ts          the cross-night ledger (section 16)
+src/state/hashes.ts          content hashes of units and their tests
+src/agents/ladder.ts         picks the writer for an attempt (section 16)
+src/agents/prober.ts         Omega agent that writes probe cases (section 17)
+src/tools/probe.ts           runs a probe on the original and on the mutant, compares
+src/tools/mutantPatch.ts     applies one mutant to a source file, restores it from HEAD
+src/agents/reviewer.ts       Omega reviewer agent (section 18)
+src/agents/tirionReviewer.ts Tirion in ask mode with SonarQube checks (section 18)
+src/tools/testLint.ts        mechanical checks on a test block
+src/workers.ts               worker pool, sharded queues, worktrees, branch merge (section 19)
+src/dashboard/server.ts      local HTTP server with server-sent events (section 20)
+src/dashboard/page.ts        the dashboard page, self-contained HTML
+src/fleet.ts                 several targets in one night (section 21)
+src/schedule.ts              schtasks / cron install and remove (section 22)
+src/eval/flakeSweep.ts       re-runs every graveyard test many times (section 23)
+src/eval/metrics.ts          metrics.json and the results table
+src/eval/ablation.ts         witness on vs off on a sample
+src/engines/engine.ts        the MutationEngine interface (section 24)
+src/engines/stryker.ts       Stryker behind that interface (moves src/tools/stryker.ts logic)
+src/engines/mutmut.ts        mutmut for Python targets
+templates/graveyard-nightly.yml  GitHub Actions workflow for a self-hosted runner
+docs/architecture.md         how the parts fit, with a diagram
+```
+
+## 16. The ledger, incremental nights and the writer ladder
+
+**Ledger.** `state/<target name>/ledger.jsonl` in this repo's working directory (git-ignored,
+append-only, one JSON object per line, rebuilt into a map on load). It outlives nights. Entries:
+
+| type | key | fields |
+|---|---|---|
+| `unit-scan` | unit source path | `sourceHash`, `testsHash`, `night`, `mutants`, `survivors`, `score` |
+| `mutant` | mutant key (section 6) | `verdict`: `killed` / `equivalent` / `dead`, `night`, `commit` (if killed), `reason`, `writer`, `attempts`, `costUsd`, `witness` (if any) |
+
+`sourceHash` is the sha256 of the unit source file; `testsHash` is the sha256 of its test files
+concatenated in sorted path order, graveyard file included.
+
+**Incremental nights.** At the start of a night, for each unit:
+
+- No `unit-scan` entry, or `sourceHash` changed: full `mutate-unit` job, as in the core.
+- `sourceHash` same, `testsHash` changed (someone edited tests): `mutate-unit` job, but mutants the
+  ledger says are `equivalent` are not re-enqueued.
+- Both same: no Stryker run. Re-enqueue only `dead` mutants from earlier nights whose last attempt
+  is older than `ledger.retryDeadAfterDays` (default 7), with a fresh attempt count.
+
+A mutant key includes the line and column, so a mutant moved by an edit elsewhere in the file is a
+new key; that is accepted (the source hash changed, so the unit is rescanned anyway).
+
+**Writer ladder.** `config.ladder` is a list of writers by attempt, for example
+`["tirion", "omega:writer", "omega:writerStrong"]`: attempt 1 uses Tirion, attempt 2 the Omega
+writer on `models.writer`, attempt 3 the Omega writer on `models.writerStrong`. Each writer sees
+all earlier failures and the witness. The ledger records which writer killed each mutant and the
+cost, so the report shows kills and cost per writer.
+
+## 17. Witness search
+
+A new workflow step between **context** and **triage**: **witness** (tool step that calls an
+agent). The kill-mutant workflow becomes 8 steps: input, context, witness, triage, write, verify,
+review, commit.
+
+1. The **prober** (`src/agents/prober.ts`, Omega agent on `models.prober`, JSON output) gets the
+   context and returns up to 30 probe cases: `{ name, code }`, where `code` is a JavaScript
+   expression that calls the unit's public API, for example
+   `dayjs.duration(-1, 'days').humanize(true)`. It also returns the imports the cases need, in
+   the style of the existing test file.
+2. `src/tools/probe.ts` writes a probe test file at `<testDir>/.graveyard-probe/<hash>.test.js` in
+   the target (listed in the target's `.git/info/exclude`, never committed). For each case it
+   evaluates the expression inside `try` and records the result with a fixed serializer: JSON,
+   with `undefined`, `NaN`, `±Infinity`, `-0`, `Date` (as ISO string), `Map`, `Set` and thrown
+   errors (`{ threw: name, message }`) encoded explicitly. Results go to the file named by
+   `GRAVEYARD_PROBE_OUT`. The probe runs with the target's test command and the first
+   `target.verifyEnv` entry.
+3. It runs the probe on the original code, then applies the mutant (`src/tools/mutantPatch.ts`:
+   replace the mutant's location range with its `replacement`), runs the probe again, and restores
+   the source file with `git checkout HEAD -- <file>`. Before patching, write
+   `runs/<night>/patch.json` (`{ file, mutantKey }`) atomically; after restoring, delete it. At
+   startup, if `patch.json` exists, restore that file from HEAD first: the crew never changes
+   source files, so HEAD is always the right content.
+4. A **witness** is the first case whose two results differ: `{ case, original, mutant }`. If
+   none differ, the prober gets the cases and results back and tries again, up to
+   `witness.rounds` (default 3) rounds.
+5. With a witness, the mutant is killable: triage is skipped, and the writer gets the witness
+   ("on `<case>` the original gives `<a>`, the mutant gives `<b>`"). Without one, triage decides,
+   and it is told that `<n>` probe cases found no difference; an `equivalent` verdict stores that
+   count as evidence in the ledger and the report.
+
+A probe that does not finish within `witness.timeoutMs` (default 120 000), or that fails on the
+original code, counts as a round without a witness; its error goes to the prober's next round.
+
+## 18. Test review
+
+After **verify** passes, the **review** step runs, then **commit**.
+
+1. **Lint** (`src/tools/testLint.ts`, no model), run inside verify, before Stryker. The new test
+   block must: contain at least one `expect(`; not use `.only`, `.skip`, `.todo` or snapshots; not
+   read the real clock (`Date.now()`, `new Date()` with no arguments, or the library's own
+   no-argument constructor such as `dayjs()`) unless the existing test file mocks the clock; not
+   use timers, the network or `console`; be at most 40 lines. A failure is a verify failure with
+   the rule's name.
+2. **Reviewer.** If the test was written by an Omega writer, the reviewer is **Tirion with its
+   SonarQube checks** (`src/agents/tirionReviewer.ts`: `--mode ask --access workspace
+   --format result-json`, Vortex variables passed as in section 10). If it was written by Tirion,
+   the reviewer is the **Omega reviewer** (`src/agents/reviewer.ts`, `models.reviewer`). Either way
+   the reviewer gets the test, the mutant, the witness and the existing test file's first 80 lines,
+   and answers JSON: `{ verdict: "approve" | "revise", notes, sonarIssues[] }`. It checks that the
+   assertion is about behaviour, that the test name says what bug it catches, that it matches the
+   file's style, and (Tirion) that SonarQube reports no new issue in the graveyard file.
+3. `approve`: go to commit. `revise`: reset the graveyard file and fail the attempt with
+   `reviewer: <notes>`; the next attempt's writer sees the notes and the rejected test. On the last
+   attempt, a `revise` with no `sonarIssues` is accepted and the notes go into the commit body,
+   because a verified test with a style note is still worth a human's look.
+
+## 19. Parallel workers
+
+`config.workers` (default 2). The supervisor process runs the workers as async loops in the same
+process.
+
+- **Worktrees.** Worker `n` has a git worktree `work/target-w<n>` on branch
+  `graveyard/night-<night>-w<n>`, created from the night branch, each with its own
+  `node_modules` junction (Windows) or symlink to `work/target/node_modules`.
+- **Sharded queues.** Units are assigned to workers by `sha1(unit source path) mod workers`. Each
+  worker has its own queue file `runs/<night>/queue-w<n>.jsonl` for its `kill-mutant` jobs, so two
+  workers never touch the same graveyard file and need no locks. `mutate-unit` and `rescore-unit`
+  jobs stay in the main queue and are run by the supervisor, one at a time.
+- **CPU.** Stryker concurrency for full runs is `stryker.concurrency`; single-mutant verify runs use
+  `max(1, floor(stryker.concurrency / workers))`.
+- **Merging.** Every 30 minutes and at the end, the supervisor merges each worker branch into the
+  night branch (`git merge --no-ff --no-edit`). The files are disjoint, so a conflict is a bug: stop
+  merging that worker, log it, and put it in "needs you". The commit idempotency check (section 7,
+  step 6) searches the worker's branch and the night branch.
+- A hard kill leaves worktrees in place; the restart reuses them (`git worktree list`), and each
+  worker reopens its own queue and checkpoints.
+
+## 20. Live dashboard
+
+`node src/cli.ts dashboard [--port 4321] [--night <date>]` serves a local page on `127.0.0.1` only.
+
+- `GET /`: a self-contained HTML page (no external assets).
+- `GET /events`: server-sent events; the server tails `runs/<night>/events.jsonl` (poll its size
+  every second) and sends each new line.
+- `GET /summary`: JSON built from `events.jsonl`: queue counts by state and kind, what each worker
+  is doing (job and step), kills over time, mutation score per unit before and after, money spent,
+  restarts, the last 50 log lines.
+
+The page shows: a header with the night's elapsed time, kills and spend; one row per worker with
+its current mutant and step; a kills-over-time chart; a per-unit table (survivors, killed,
+equivalent, dead, score before → after); the restart list; the live log. It works with the night
+stopped, so it can be opened in the morning.
+
+## 21. Fleet
+
+`config.targets` is a list of target objects (the core `target` object is the one-element case).
+Each target has `name`, `weight` (default 1) and its own units, Sonar project key and GitHub repo.
+
+- Data per target: `runs/<night>/<target name>/` (queue, checkpoints, attempts, log), and
+  `state/<target name>/ledger.jsonl`.
+- The night splits its window and budget across targets by weight. Targets run one after another
+  in rank order (sum of unit priorities); a target that finishes early hands its remaining time and
+  budget to the next.
+- One PR per target. One morning report with a section per target and a fleet summary at the top.
+
+## 22. Scheduling and resume on boot
+
+`node src/cli.ts schedule install --at 01:30 --until 08:30` and `schedule remove`.
+
+- **Windows:** two Task Scheduler tasks via `schtasks`: `GraveyardShift-Night` daily at `--at`,
+  and `GraveyardShift-Resume` at logon, which runs `night --resume-only`. `--resume-only` exits at
+  once unless a night's queue exists, is unfinished, and the time is inside that night's window. So
+  after a power cut, the crew is back within a minute of the machine coming up.
+- **Linux and macOS:** print the two crontab lines (`@reboot` for resume) and do not edit the
+  crontab.
+- **GitHub Actions:** `templates/graveyard-nightly.yml` for a self-hosted runner: a `schedule`
+  trigger, `concurrency` so two nights never overlap, and `actions/cache` keyed by night date for
+  `runs/` and `state/`, so a cancelled job resumes on the next run. Install steps in the README.
+
+## 23. Evaluation
+
+`node src/cli.ts eval [--night <date>]` writes `runs/<night>/metrics.json` and
+`runs/<night>/results.md`.
+
+- **Flake sweep** (`src/eval/flakeSweep.ts`): run every graveyard test file 10 times under each
+  `target.verifyEnv` entry. Any failure marks that test flaky in the metrics and the report.
+- **Metrics:** survivors at the start; killed, equivalent (with and without probe evidence), dead;
+  first-attempt kill rate overall, by writer, and with versus without a witness; median minutes per
+  kill; dollars per kill; mutation score before and after per unit and overall (from rescore);
+  restarts and the steps they resumed from; flaky tests.
+- **Ablation** (`node src/cli.ts eval ablation --sample 20`): take 20 survivors at random (seeded),
+  run each through the workflow twice in a scratch worktree, once with witness search and once
+  without, with the same writer, and compare kill rates and attempts. Results go into
+  `results.md`. Nothing from the ablation is committed to the night branch.
+
+## 24. A second engine: Python with mutmut
+
+`src/engines/engine.ts` defines what the crew needs from a mutation engine:
+
+```ts
+interface MutationEngine {
+  name: string;
+  prepare(target): Promise<void>;                       // install the engine in the target
+  runUnit(target, unit, opts): Promise<UnitReport>;     // all mutants of one unit
+  runOne(target, unit, mutant, testFile, opts): Promise<MutantStatus>;
+  applyMutant(target, mutant): Promise<void>;           // for witness search
+}
+```
+
+Stryker moves behind it unchanged. `src/engines/mutmut.ts` implements it for Python targets with
+pytest: run mutmut on one file, read its results, map them to the same mutant shape (the mutant key
+uses mutmut's mutant name for the location part), and run one mutant with only the graveyard file
+(`test_<name>_graveyard.py`). A target picks its engine with `target.engine` (default `stryker`).
+The probe for Python targets is a pytest file that writes the same serialized results.
+
+## 25. Full version done means
+
+- Everything in section 14.
+- A second night on the same target with no code changes runs no Stryker full scans and finishes
+  in minutes; the report says why.
+- The witness step finds a witness for most killable survivors on dayjs, and the ablation shows
+  its effect on first-attempt kill rate (whatever the numbers are, they are reported as measured).
+- Two workers run at once with no merge conflicts, and a hard kill during a merge resumes cleanly.
+- The dashboard shows a live night and a finished one.
+- `schedule install` creates both tasks on Windows, and the resume task brings back a killed night.
+- `eval` writes metrics and a results table; the flake sweep reports zero flaky tests, or names them.
+- A Python target runs through the same crew with mutmut.

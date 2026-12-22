@@ -192,3 +192,173 @@ npm run typecheck again. Report what happened: mutants found, killed, equivalent
 any step that misbehaved.
 Do not commit.
 ```
+
+---
+
+# Full version (phases 7 to 15)
+
+The core works after phase 6. Each phase below adds one part of the full version (SPEC.md
+sections 15 to 25) and must leave `night` working.
+
+## Phase 7: ledger, incremental nights and the writer ladder
+
+```text
+Read SPEC.md sections 6, 7, 15 and 16. Build phase 7.
+
+1. src/state/hashes.ts: sha256 of a unit's source file, and of its test files concatenated in
+   sorted path order (graveyard file included).
+2. src/state/ledger.ts: the append-only ledger in state/<target name>/ledger.jsonl. Load it into
+   a map (last entry per type and key wins), append atomically (one full line per write, fsync),
+   and tolerate a torn last line after a kill (skip it and log it).
+3. night.ts: at the start of a night, decide per unit as section 16 says (full scan, scan without
+   known-equivalent mutants, or only retry old dead mutants). Log the decision per unit. Write
+   unit-scan entries after mutate-unit jobs and mutant entries when kill-mutant jobs finish.
+4. src/agents/ladder.ts and killMutant.ts: pick the writer for each attempt from config.ladder.
+   Record writer and cost per mutant.
+5. Tests: incremental decisions for each of the three cases; a torn ledger line; the ladder picks
+   the right writer for attempts 1 to 3; a second night on an unchanged fixture repo runs no full
+   scan.
+
+Run npm run typecheck and npm test. Fix until both pass.
+SPEC.md is the source of truth; do not edit it. Write all code yourself. Do not commit.
+```
+
+## Phase 8: witness search
+
+```text
+Read SPEC.md sections 7 and 17. Build phase 8.
+
+1. src/tools/mutantPatch.ts: apply one mutant (replace its location range with its replacement,
+   using Stryker's 1-based lines and 0-based columns as the report gives them), and restore the
+   file with git checkout HEAD -- <file>. The patch journal runs/<night>/patch.json is written
+   before patching and removed after restoring; at startup a leftover journal restores its file.
+2. src/tools/probe.ts: write the probe test file in <testDir>/.graveyard-probe/, add that folder
+   to the target's .git/info/exclude, run it on the original and on the mutant, read both result
+   files, and compare case by case with the serializer from section 17.
+3. src/agents/prober.ts: an Omega agent on models.prober with JSON output: up to 30 cases and
+   the imports they need. On later rounds it gets the earlier cases and results.
+4. killMutant.ts: add the witness step (8 steps in total, as section 17 lists them). A witness
+   skips triage and goes to the writer; no witness after the rounds goes to triage with the count.
+   Update the checkpoint log line to "step <n> of 8".
+5. Tests: the serializer (every special value); patch and restore; a leftover journal is
+   restored at startup; a fixture where the mutant changes a result gives a witness; a fixture
+   where it does not gives none after the rounds; a probe that throws on the original code.
+
+Run npm run typecheck and npm test. Fix until both pass.
+SPEC.md is the source of truth; do not edit it. Write all code yourself. Do not commit.
+```
+
+## Phase 9: test review
+
+```text
+Read SPEC.md sections 10 and 18. Build phase 9.
+
+1. src/tools/testLint.ts: the rules from section 18, each with a name, run on the test block the
+   writer added (find it by its "graveyard:" test name). Call it from verify before Stryker.
+2. src/agents/reviewer.ts: the Omega reviewer on models.reviewer, JSON output.
+3. src/agents/tirionReviewer.ts: Tirion in ask mode (--mode ask --access workspace --format
+   result-json), Omega CommandSubagentRunner as in phase 4, same environment allowlist, asked to
+   review the graveyard test and run its SonarQube checks on that file, answering JSON.
+4. killMutant.ts: the review step between verify and commit, with the rules for approve, revise
+   and the last attempt.
+5. Tests: every lint rule passes and fails on small examples; reviewer approve and revise with
+   scripted models; the Tirion reviewer with a stand-in script; a revise on the last attempt with
+   no Sonar issues is committed with the notes in the body.
+
+Run npm run typecheck and npm test. Fix until both pass.
+SPEC.md is the source of truth; do not edit it. Write all code yourself. Do not commit.
+```
+
+## Phase 10: parallel workers
+
+```text
+Read SPEC.md sections 6, 8 and 19. Build phase 10: src/workers.ts and the changes in night.ts.
+
+Worktrees per worker with a node_modules junction or symlink, sharded queues by
+sha1(unit) mod workers, the supervisor running mutate-unit and rescore-unit jobs, Stryker
+concurrency split for verify runs, merging worker branches into the night branch every 30
+minutes and at the end, and reuse of worktrees and queues after a restart.
+
+Tests: shard assignment is stable; two workers on a fixture repo commit to their own branches and
+the merge has no conflicts; a SIGKILL during a merge and a restart leave the night branch with
+every commit exactly once.
+
+Run npm run typecheck and npm test. Fix until both pass.
+SPEC.md is the source of truth; do not edit it. Write all code yourself. Do not commit.
+```
+
+## Phase 11: live dashboard
+
+```text
+Read SPEC.md sections 12 and 20. Build phase 11: src/dashboard/server.ts, src/dashboard/page.ts
+and the dashboard command.
+
+node:http only, bound to 127.0.0.1. GET / (self-contained page), GET /events (server-sent events
+tailing events.jsonl), GET /summary (JSON). The page draws the kills chart with inline SVG, no
+libraries. It must work for a finished night.
+
+Tests: /summary from a fixture events.jsonl (every number); /events sends lines appended after
+the client connects; the server refuses to bind to anything but 127.0.0.1.
+
+Run npm run typecheck and npm test. Fix until both pass.
+SPEC.md is the source of truth; do not edit it. Write all code yourself. Do not commit.
+```
+
+## Phase 12: fleet
+
+```text
+Read SPEC.md sections 8 and 21. Build phase 12: src/fleet.ts, config support for targets[]
+(target alone still works), per-target data folders and ledgers, the time and budget split by
+weight with hand-over, one PR per target, and one morning report with a section per target and a
+fleet summary.
+
+Tests: config with target and with targets; the split and hand-over; the report for two fixture
+targets.
+
+Run npm run typecheck and npm test. Fix until both pass.
+SPEC.md is the source of truth; do not edit it. Write all code yourself. Do not commit.
+```
+
+## Phase 13: scheduling and resume on boot
+
+```text
+Read SPEC.md sections 8 and 22. Build phase 13: src/schedule.ts, the schedule install and remove
+commands, night --resume-only, and templates/graveyard-nightly.yml.
+
+On Windows use schtasks with argument arrays (no shell). On Linux and macOS print the crontab
+lines and change nothing.
+
+Tests: the schtasks arguments built for install and remove (run against a stand-in, never the
+real schtasks); --resume-only exits at once with no queue, with a finished queue, and outside the
+window, and resumes inside it; the workflow template parses as YAML.
+
+Run npm run typecheck and npm test. Fix until both pass.
+SPEC.md is the source of truth; do not edit it. Write all code yourself. Do not commit.
+```
+
+## Phase 14: evaluation and ablation
+
+```text
+Read SPEC.md sections 13 and 23. Build phase 14: src/eval/flakeSweep.ts, src/eval/metrics.ts,
+src/eval/ablation.ts and the eval command. Add the metrics and flaky tests to the morning report.
+
+Tests: metrics from a fixture night (every number); the flake sweep marks a test that fails once
+in ten runs; the ablation sample is the same for the same seed and never touches the night branch.
+
+Run npm run typecheck and npm test. Fix until both pass.
+SPEC.md is the source of truth; do not edit it. Write all code yourself. Do not commit.
+```
+
+## Phase 15: a second engine (Python, mutmut)
+
+```text
+Read SPEC.md sections 7, 17 and 24. Build phase 15: src/engines/engine.ts, move the Stryker code
+behind it (no behaviour change; all existing tests still pass), and src/engines/mutmut.ts with the
+Python probe and graveyard file naming. Add a small Python fixture package with pytest tests.
+
+Tests: the mutmut result parser on a fixture; the mutant key for Python mutants; a single-mutant
+run against a stand-in; the Stryker engine still passes every earlier test.
+
+Run npm run typecheck and npm test. Fix until both pass.
+SPEC.md is the source of truth; do not edit it. Write all code yourself. Do not commit.
+```
