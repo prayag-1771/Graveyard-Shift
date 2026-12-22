@@ -5,6 +5,7 @@ import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import { ladderOf } from "./agents/ladder.ts";
 import { findTirion } from "./agents/tirionWriter.ts";
 import { ConfigError, loadConfig, modelList, pathInside, selectUnits, type LoadedConfig } from "./config.ts";
+import { DiskError, freeSpace, type Statfs } from "./disk.ts";
 import { finishNight } from "./finish.ts";
 import { killMutantJob } from "./jobs/killMutant.ts";
 import { mutateUnitJob } from "./jobs/mutateUnit.ts";
@@ -111,7 +112,12 @@ function load(rootDir: string, values: Record<string, unknown>): { config: Loade
   return { config, units };
 }
 
-async function night(rootDir: string, values: Record<string, unknown>, output: Output): Promise<void> {
+async function freeLines(config: LoadedConfig, statfs?: Statfs): Promise<string[]> {
+  const spaces = await freeSpace(config, statfs);
+  return spaces.map(({ folder, drive, freeMb }) => `Free space for ${folder}: ${freeMb} MB on ${drive}`);
+}
+
+async function night(rootDir: string, values: Record<string, unknown>, output: Output, statfs?: Statfs): Promise<void> {
   const { config, units } = load(rootDir, values);
   // Better to stop now than to use up every mutant's attempts on a missing program.
   const uses = [...ladderOf(config), ...modelList(config.models.triage)];
@@ -130,6 +136,7 @@ async function night(rootDir: string, values: Record<string, unknown>, output: O
       config,
       handlers: { "mutate-unit": mutateUnitJob(), "kill-mutant": killMutantJob(), "rescore-unit": rescoreUnitJob() },
       finish: finishNight,
+      statfs,
       night: values.night as string | undefined,
       ledger: values.ledger as string | undefined,
       units,
@@ -144,13 +151,14 @@ async function night(rootDir: string, values: Record<string, unknown>, output: O
 }
 
 /** Reads the latest or the named night's files; changes nothing. */
-function status(rootDir: string, values: Record<string, unknown>, output: Output): void {
+async function status(rootDir: string, values: Record<string, unknown>, output: Output, statfs?: Statfs): Promise<void> {
   const { config, units } = load(rootDir, values);
+  const space = await freeLines(config, statfs);
   const runsDir = path.join(rootDir, "runs");
   const named = values.night as string | undefined;
   const chosen = named ?? listNights(runsDir).at(-1);
   if (chosen === undefined || !existsSync(path.join(runsDir, chosen))) {
-    output.out(named === undefined ? "No night has run yet." : `Night ${named} has not run yet.`);
+    output.out(block([named === undefined ? "No night has run yet." : `Night ${named} has not run yet.`, ...space]));
     return;
   }
   const nightDir = path.join(runsDir, chosen);
@@ -167,11 +175,12 @@ function status(rootDir: string, values: Record<string, unknown>, output: Output
   queue.close?.();
   lines.push(`Current job: ${current.join(", ") || "none"}`);
   lines.push(`Money spent: $${moneySpent(nightDir).toFixed(2)} of $${config.budgetUsd.toFixed(2)}`);
+  lines.push(...space);
   output.out(block(lines));
 }
 
 /** Prints the ranking and what a night would do; writes nothing. */
-async function plan(rootDir: string, values: Record<string, unknown>, output: Output): Promise<void> {
+async function plan(rootDir: string, values: Record<string, unknown>, output: Output, statfs?: Statfs): Promise<void> {
   const { config, units } = load(rootDir, values);
   const targetDir = path.resolve(rootDir, config.target.dir);
   const { by, ranked, problem } = await rankUnits(units ? selectUnits(config, units) : config, targetDir);
@@ -194,6 +203,7 @@ async function plan(rootDir: string, values: Record<string, unknown>, output: Ou
       `with the ${ladderOf(config).join(", then ")} writer until 45 minutes before ${config.until} or $${config.budgetUsd} is spent.`,
     `Then: rescore, push to ${config.github.owner}/${config.github.repo}, open a draft PR and write the report.`,
   );
+  lines.push(...(await freeLines(config, statfs)));
   output.out(block(lines));
 }
 
@@ -228,8 +238,13 @@ async function fork(rootDir: string, values: Record<string, unknown>, output: Ou
   );
 }
 
-/** Returns the process exit code: 0 ok, 1 failed, 2 usage error. */
-export async function run(argv: string[], output: Output = consoleOutput, rootDir = process.cwd()): Promise<number> {
+/** Returns the process exit code: 0 ok, 1 failed, 2 usage error, 3 not enough disk space. */
+export async function run(
+  argv: string[],
+  output: Output = consoleOutput,
+  rootDir = process.cwd(),
+  statfs?: Statfs,
+): Promise<number> {
   const [command, ...rest] = argv;
   if (command === undefined || command === "help" || argv.includes("--help") || argv.includes("-h")) {
     output.out(HELP);
@@ -250,16 +265,16 @@ export async function run(argv: string[], output: Output = consoleOutput, rootDi
     return 2;
   }
   try {
-    if (command === "night") await night(rootDir, values, output);
-    else if (command === "status") status(rootDir, values, output);
-    else if (command === "plan") await plan(rootDir, values, output);
+    if (command === "night") await night(rootDir, values, output, statfs);
+    else if (command === "status") await status(rootDir, values, output, statfs);
+    else if (command === "plan") await plan(rootDir, values, output, statfs);
     else if (command === "report") report(rootDir, values, output);
     else await fork(rootDir, values, output);
   } catch (error) {
     // A ConfigError lists one problem per line, with its values made safe where it is built.
     const { message } = error as Error;
     output.err(`${command}: ${error instanceof ConfigError ? message : safeText(message, MAX_LINE_CHARS)}`);
-    return 1;
+    return error instanceof DiskError ? 3 : 1;
   }
   return 0;
 }

@@ -154,6 +154,15 @@ export function writeStrykerConfig(options: StrykerRunOptions, mutate: string, t
   renameSync(`${options.configPath}.tmp`, options.configPath);
 }
 
+/** Stryker's copies of the project are large, and are left behind when it is stopped. */
+function removeSandboxes(targetDir: string): void {
+  try {
+    rmSync(path.join(targetDir, ".stryker-tmp"), { recursive: true, force: true, maxRetries: 5 });
+  } catch {
+    // A file still locked must not fail the job; the next run removes it.
+  }
+}
+
 async function execute(options: StrykerRunOptions): Promise<Mutant[]> {
   const bin =
     options.strykerBin ?? path.join(options.targetDir, "node_modules", "@stryker-mutator", "core", "bin", "stryker.js");
@@ -164,7 +173,7 @@ async function execute(options: StrykerRunOptions): Promise<Mutant[]> {
     cwd: options.targetDir,
     timeoutMs: options.runTimeoutMs,
     maxOutputChars: 4000,
-  });
+  }).finally(() => removeSandboxes(options.targetDir));
   if (result.timedOut) throw new Error(`Stryker timed out after ${options.runTimeoutMs} ms`);
   if (result.exitCode !== 0 || !existsSync(options.reportPath)) {
     throw new Error(`Stryker failed (exit ${result.exitCode}):\n${result.output}`);

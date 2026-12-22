@@ -368,7 +368,8 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       const status = await runMutant({
         targetDir,
         configPath: path.join(dir, `mutant-${hash}.config.json`),
-        reportPath: path.join(dir, `mutant-${hash}.json`),
+        // One report per unit is kept, the last.
+        reportPath: path.join(dir, `${unit.name}.json`),
         testCommand,
         concurrency: config.stryker.concurrency,
         mutantTimeoutMs: config.stryker.timeoutMs,

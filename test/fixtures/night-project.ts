@@ -13,6 +13,8 @@ export function makeProject(unitNames: string[]): string {
   // Which writers the repository itself uses must not change what a test does.
   delete config.ladder;
   delete config.models.writerStrong;
+  // Nor must the free space of the machine that runs the tests.
+  config.disk = { minFreeMb: 2, stopFreeMb: 1 };
   writeFileSync(path.join(dir, "graveyard.config.json"), JSON.stringify(config));
   return dir;
 }

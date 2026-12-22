@@ -66,7 +66,18 @@ export interface TirionConfig {
   baseModel?: string;
 }
 
+export interface DiskConfig {
+  /** Below this a night wraps up, and none starts. */
+  minFreeMb: number;
+  /** Below this a night stops at once. */
+  stopFreeMb: number;
+}
+
+export const DISK_DEFAULTS: DiskConfig = { minFreeMb: 1024, stopFreeMb: 256 };
+
 export interface GraveyardConfig {
+  /** Absent means DISK_DEFAULTS. */
+  disk?: DiskConfig;
   target: TargetConfig;
   stryker: StrykerConfig;
   units: UnitConfig[];
@@ -332,6 +343,16 @@ export function validateConfig(raw: unknown, source = "graveyard.config.json"): 
   if (raw.ledger !== undefined) {
     const { retryDeadAfterDays = 7 } = v.object(raw.ledger, "ledger");
     config.ledger = { retryDeadAfterDays: v.positive(retryDeadAfterDays, "ledger.retryDeadAfterDays") };
+  }
+
+  if (raw.disk !== undefined) {
+    const { minFreeMb = DISK_DEFAULTS.minFreeMb, stopFreeMb = DISK_DEFAULTS.stopFreeMb } = v.object(raw.disk, "disk");
+    config.disk = {
+      minFreeMb: v.positiveInteger(minFreeMb, "disk.minFreeMb"),
+      stopFreeMb: v.positiveInteger(stopFreeMb, "disk.stopFreeMb"),
+    };
+    const { minFreeMb: min, stopFreeMb: stop } = config.disk;
+    if (min && stop >= min) v.errors.push("disk.stopFreeMb: must be below disk.minFreeMb");
   }
 
   if (raw.tracing !== undefined) {

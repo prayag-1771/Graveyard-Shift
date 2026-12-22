@@ -16,7 +16,8 @@ export function rescoreUnitJob(options: { strykerBin?: string } = {}): JobHandle
     const { score } = await runUnit({
       targetDir,
       configPath: path.join(dir, `${unit.name}.after.config.json`),
-      reportPath: path.join(dir, `${unit.name}.after.json`),
+      // One report per unit: this one replaces the baseline's, whose score is in scores.json.
+      reportPath: path.join(dir, `${unit.name}.json`),
       testCommand: config.target.testCommand,
       concurrency: config.stryker.concurrency,
       mutantTimeoutMs: config.stryker.timeoutMs,

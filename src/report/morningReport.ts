@@ -5,6 +5,7 @@ import type { WorkQueueItem } from "@future-agi/omega-core/harness-os-process-qu
 import { readWriterRecord } from "../agents/ladder.ts";
 import { readModelUse } from "../agents/quota.ts";
 import { secretValues, type LoadedConfig } from "../config.ts";
+import { DISK_LOW } from "../disk.ts";
 import { graveyardPath, keyHash, STEPS } from "../jobs/killMutant.ts";
 import type { Scores } from "../jobs/mutateUnit.ts";
 import { formatTime } from "../log.ts";
@@ -254,6 +255,10 @@ function blocks(nightDir: string, config: LoadedConfig): Block[] {
       { kind: "text", text: "Dead jobs (gave up)" },
       { kind: "list", items: dead.map((item) => `${jobLabel(item)}: ${shorten(item.lastError ?? "no error recorded")}`) },
     );
+  }
+  const lowDisk = readEvents(nightDir).findLast((event) => event.message.startsWith(DISK_LOW));
+  if (lowDisk) {
+    needs.push({ kind: "text", text: "Disk space (free some before the next night)" }, { kind: "list", items: [lowDisk.message] });
   }
   const threshold = config.sonar?.complexityThreshold ?? 25;
   const hard = config.units.flatMap((unit) => {

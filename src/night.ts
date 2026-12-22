@@ -7,6 +7,7 @@ import type { LeasedWork, WorkQueue, WorkQueueItem } from "@future-agi/omega-cor
 import { readWriterRecord } from "./agents/ladder.ts";
 import { DeferredError } from "./agents/rateLimit.ts";
 import { secretValues, selectUnits, type LoadedConfig, type UnitConfig } from "./config.ts";
+import { checkDisk, DiskError, fullMessage, lowMessage, type Statfs } from "./disk.ts";
 import { createNightLog, formatTime, type NightLog } from "./log.ts";
 import type { Scores } from "./jobs/mutateUnit.ts";
 import {
@@ -88,6 +89,8 @@ export interface NightOptions {
   signal?: AbortSignal;
   echo?: (line: string) => void;
   fetch?: typeof fetch;
+  /** How free disk space is read; defaults to fs.promises.statfs. */
+  statfs?: Statfs;
   now?: () => number;
   leaseMs?: number;
   heartbeatMs?: number;
@@ -493,17 +496,30 @@ async function drain(
   options: NightOptions,
   deadline: number,
   selected: (item: WorkQueueItem) => boolean,
-): Promise<void> {
+): Promise<"disk full" | void> {
   const { queue, log, nightDir } = context;
   const now = options.now ?? Date.now;
   const budget = context.budgetUsd;
   const wrapUpAt = deadline - WRAP_UP_MS;
   let wrappingUp = false;
+  let diskLow = false;
   let rescoresQueued = false;
   let waitLogged = false;
   const deferLogged = new Map<string, number>();
 
   while (!options.signal?.aborted) {
+    // Checked before anything more is written to the queue.
+    const disk = await checkDisk(context.config, options.statfs);
+    if (disk.level === "full") {
+      log.log("system", fullMessage(disk));
+      return "disk full";
+    }
+    if (options.signal?.aborted) return;
+    if (disk.level === "low" && !diskLow) {
+      diskLow = true;
+      wrappingUp = true;
+      log.log("system", lowMessage(disk));
+    }
     logExpired(context, queue.expireLeases(), now());
 
     const spent = moneySpent(nightDir);
@@ -551,6 +567,9 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
   const chosen = options.units ? selectUnits(config, options.units) : config;
   const selected = (item: WorkQueueItem) => !options.units || options.units.includes(unitOf(item).name);
   const ledgerFile = ledgerPath(config.rootDir, config.target.name, options.ledger);
+  // Before the night's folder is made: nothing is written to a disk that is too full.
+  const disk = await checkDisk(config, options.statfs);
+  if (disk.level !== "ok") throw new DiskError(fullMessage(disk));
   const { night, state } = openNight(runsDir, until, now(), options.night);
   const nightDir = path.join(runsDir, night);
   const log = createNightLog(nightDir, {
@@ -577,17 +596,20 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
   };
 
   try {
+    let stoppedByDisk = false;
     await (options.prepare ?? prepareTarget)(context);
     if (queue.size() > 0) await reclaimStaleLeases(context, now, signal);
     if (!signal?.aborted) {
       // Also completes a queue that a kill left only partly seeded.
       await seedQueue({ ...context, config: chosen }, now());
-      await drain(context, options, nextOccurrence(state.startedAt, until), selected);
+      stoppedByDisk = (await drain(context, options, nextOccurrence(state.startedAt, until), selected)) === "disk full";
     }
     if (signal?.aborted) {
       log.log("system", "process stopped");
       return "stopped";
     }
+    // No wrap-up: a report and a branch may not fit.
+    if (stoppedByDisk) return "stopped";
 
     for (const kind of JOB_KINDS) {
       const left = queue.list({ state: "queued", kind }).length;
