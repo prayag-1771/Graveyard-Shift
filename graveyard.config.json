@@ -1,0 +1,332 @@
+{
+  "$comment": "Graveyard Shift config. Secrets go in .env, never here. See SPEC.md for every field.",
+  "target": {
+    "name": "dayjs",
+    "repo": "https://github.com/prayag-1771/dayjs.git",
+    "upstream": "https://github.com/iamkun/dayjs.git",
+    "dir": "work/target",
+    "baseBranch": "dev",
+    "nightBranchPrefix": "graveyard/night-",
+    "install": "npm ci --ignore-scripts --no-audit --no-fund",
+    "testCommand": "npx jest {tests} --coverage=false",
+    "graveyardFile": "{testDir}/{name}.graveyard.test.js",
+    "verifyEnv": [
+      {
+        "TZ": "UTC"
+      },
+      {
+        "TZ": "Pacific/Auckland"
+      },
+      {
+        "TZ": "America/New_York"
+      }
+    ]
+  },
+  "stryker": {
+    "concurrency": 6,
+    "timeoutMs": 20000,
+    "unitTimeoutMinutes": 40
+  },
+  "units": [
+    {
+      "name": "advancedFormat",
+      "source": "src/plugin/advancedFormat/index.js",
+      "tests": [
+        "test/plugin/advancedFormat.test.js"
+      ]
+    },
+    {
+      "name": "arraySupport",
+      "source": "src/plugin/arraySupport/index.js",
+      "tests": [
+        "test/plugin/arraySupport.test.js"
+      ]
+    },
+    {
+      "name": "badMutable",
+      "source": "src/plugin/badMutable/index.js",
+      "tests": [
+        "test/plugin/badMutable.test.js"
+      ]
+    },
+    {
+      "name": "bigIntSupport",
+      "source": "src/plugin/bigIntSupport/index.js",
+      "tests": [
+        "test/plugin/bigIntSupport.test.js"
+      ]
+    },
+    {
+      "name": "buddhistEra",
+      "source": "src/plugin/buddhistEra/index.js",
+      "tests": [
+        "test/plugin/buddhistEra.test.js"
+      ]
+    },
+    {
+      "name": "calendar",
+      "source": "src/plugin/calendar/index.js",
+      "tests": [
+        "test/plugin/calendar.test.js"
+      ]
+    },
+    {
+      "name": "customParseFormat",
+      "source": "src/plugin/customParseFormat/index.js",
+      "tests": [
+        "test/plugin/customParseFormat.test.js"
+      ]
+    },
+    {
+      "name": "dayOfYear",
+      "source": "src/plugin/dayOfYear/index.js",
+      "tests": [
+        "test/plugin/dayOfYear.test.js"
+      ]
+    },
+    {
+      "name": "devHelper",
+      "source": "src/plugin/devHelper/index.js",
+      "tests": [
+        "test/plugin/devHelper.test.js"
+      ]
+    },
+    {
+      "name": "duration",
+      "source": "src/plugin/duration/index.js",
+      "tests": [
+        "test/plugin/duration.test.js"
+      ]
+    },
+    {
+      "name": "isBetween",
+      "source": "src/plugin/isBetween/index.js",
+      "tests": [
+        "test/plugin/isBetween.test.js"
+      ]
+    },
+    {
+      "name": "isLeapYear",
+      "source": "src/plugin/isLeapYear/index.js",
+      "tests": [
+        "test/plugin/isLeapYear.test.js"
+      ]
+    },
+    {
+      "name": "isMoment",
+      "source": "src/plugin/isMoment/index.js",
+      "tests": [
+        "test/plugin/isMoment.test.js"
+      ]
+    },
+    {
+      "name": "isoWeek",
+      "source": "src/plugin/isoWeek/index.js",
+      "tests": [
+        "test/plugin/isoWeek.test.js"
+      ]
+    },
+    {
+      "name": "isoWeeksInYear",
+      "source": "src/plugin/isoWeeksInYear/index.js",
+      "tests": [
+        "test/plugin/isoWeeksInYear.test.js"
+      ]
+    },
+    {
+      "name": "isSameOrAfter",
+      "source": "src/plugin/isSameOrAfter/index.js",
+      "tests": [
+        "test/plugin/isSameOrAfter.test.js"
+      ]
+    },
+    {
+      "name": "isSameOrBefore",
+      "source": "src/plugin/isSameOrBefore/index.js",
+      "tests": [
+        "test/plugin/isSameOrBefore.test.js"
+      ]
+    },
+    {
+      "name": "isToday",
+      "source": "src/plugin/isToday/index.js",
+      "tests": [
+        "test/plugin/isToday.test.js"
+      ]
+    },
+    {
+      "name": "isTomorrow",
+      "source": "src/plugin/isTomorrow/index.js",
+      "tests": [
+        "test/plugin/isTomorrow.test.js"
+      ]
+    },
+    {
+      "name": "isYesterday",
+      "source": "src/plugin/isYesterday/index.js",
+      "tests": [
+        "test/plugin/isYesterday.test.js"
+      ]
+    },
+    {
+      "name": "localeData",
+      "source": "src/plugin/localeData/index.js",
+      "tests": [
+        "test/plugin/localeData.test.js"
+      ]
+    },
+    {
+      "name": "localizedFormat",
+      "source": "src/plugin/localizedFormat/index.js",
+      "tests": [
+        "test/plugin/localizedFormat.test.js"
+      ]
+    },
+    {
+      "name": "minMax",
+      "source": "src/plugin/minMax/index.js",
+      "tests": [
+        "test/plugin/minMax.test.js"
+      ]
+    },
+    {
+      "name": "negativeYear",
+      "source": "src/plugin/negativeYear/index.js",
+      "tests": [
+        "test/plugin/negativeYear.test.js"
+      ]
+    },
+    {
+      "name": "objectSupport",
+      "source": "src/plugin/objectSupport/index.js",
+      "tests": [
+        "test/plugin/objectSupport.test.js"
+      ]
+    },
+    {
+      "name": "pluralGetSet",
+      "source": "src/plugin/pluralGetSet/index.js",
+      "tests": [
+        "test/plugin/pluralGetSet.test.js"
+      ]
+    },
+    {
+      "name": "preParsePostFormat",
+      "source": "src/plugin/preParsePostFormat/index.js",
+      "tests": [
+        "test/plugin/preParsePostFormat.test.js"
+      ]
+    },
+    {
+      "name": "quarterOfYear",
+      "source": "src/plugin/quarterOfYear/index.js",
+      "tests": [
+        "test/plugin/quarterOfYear.test.js"
+      ]
+    },
+    {
+      "name": "relativeTime",
+      "source": "src/plugin/relativeTime/index.js",
+      "tests": [
+        "test/plugin/relativeTime.test.js"
+      ]
+    },
+    {
+      "name": "timezone",
+      "source": "src/plugin/timezone/index.js",
+      "tests": [
+        "test/plugin/timezone.test.js"
+      ]
+    },
+    {
+      "name": "toArray",
+      "source": "src/plugin/toArray/index.js",
+      "tests": [
+        "test/plugin/toArray.test.js"
+      ]
+    },
+    {
+      "name": "toObject",
+      "source": "src/plugin/toObject/index.js",
+      "tests": [
+        "test/plugin/toObject.test.js"
+      ]
+    },
+    {
+      "name": "updateLocale",
+      "source": "src/plugin/updateLocale/index.js",
+      "tests": [
+        "test/plugin/updateLocale.test.js"
+      ]
+    },
+    {
+      "name": "utc",
+      "source": "src/plugin/utc/index.js",
+      "tests": [
+        "test/plugin/utc.test.js"
+      ]
+    },
+    {
+      "name": "weekday",
+      "source": "src/plugin/weekday/index.js",
+      "tests": [
+        "test/plugin/weekday.test.js"
+      ]
+    },
+    {
+      "name": "weekOfYear",
+      "source": "src/plugin/weekOfYear/index.js",
+      "tests": [
+        "test/plugin/weekOfYear.test.js"
+      ]
+    },
+    {
+      "name": "weekYear",
+      "source": "src/plugin/weekYear/index.js",
+      "tests": [
+        "test/plugin/weekYear.test.js"
+      ]
+    },
+    {
+      "name": "core",
+      "source": "src/index.js",
+      "tests": [
+        "test/comparison.test.js",
+        "test/constructor.test.js",
+        "test/display.test.js",
+        "test/get-set.test.js",
+        "test/locale.test.js",
+        "test/manipulate.test.js",
+        "test/parse.test.js",
+        "test/plugin.test.js",
+        "test/query.test.js",
+        "test/timezone.test.js",
+        "test/utils.test.js"
+      ]
+    },
+    {
+      "name": "utils",
+      "source": "src/utils.js",
+      "tests": [
+        "test/utils.test.js"
+      ]
+    }
+  ],
+  "writer": "tirion",
+  "models": {
+    "triage": "google:gemini-3.5-flash",
+    "writer": "google:gemini-3.5-pro"
+  },
+  "budgetUsd": 5,
+  "until": "08:30",
+  "sonar": {
+    "cloud": "eu",
+    "organization": "prayag-1771",
+    "projectKey": "prayag-1771_dayjs",
+    "complexityThreshold": 25
+  },
+  "github": {
+    "owner": "prayag-1771",
+    "repo": "dayjs"
+  }
+}

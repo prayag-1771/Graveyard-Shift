@@ -1,0 +1,27 @@
+# secrets: never commit
+.env
+.env.*
+!.env.example
+
+# dependencies and build output
+node_modules/
+dist/
+coverage/
+
+# night-run working data (the target clone, queue, checkpoints, raw reports)
+work/
+runs/*/*
+.stryker-tmp/
+reports/
+
+# editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+
+# kept from each night as evidence: the run log and the morning report
+!runs/*/night-shift.log
+!runs/*/morning-report.md
+!runs/*/morning-report.html
