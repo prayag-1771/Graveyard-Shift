@@ -38,10 +38,15 @@ export function resolveCommand(command: string, args: string[]): [string, string
   return [command, args];
 }
 
+/** taskkill by absolute path, so that nothing on PATH can stand in for it. */
+export function taskkillPath(env: Record<string, string | undefined> = process.env): string {
+  return path.win32.join(env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
+}
+
 function killTree(child: ChildProcess): void {
   if (child.pid === undefined) return;
   if (process.platform === "win32") {
-    spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { timeout: 10_000, windowsHide: true });
+    spawnSync(taskkillPath(), ["/pid", String(child.pid), "/T", "/F"], { timeout: 10_000, windowsHide: true });
     return;
   }
   try {

@@ -29,10 +29,23 @@ export function openQueue(nightDir: string, options: { leaseMs?: number; now?: (
  * Adds the job unless the night already has one with this key, in any state. The queue itself
  * would accept a dead job's key again, which would give it a fresh set of attempts.
  */
-function enqueue(queue: WorkQueue, kind: JobKind, key: string, payload: object, priority: WorkQueueItemPriority): boolean {
+function enqueue(
+  queue: WorkQueue,
+  kind: JobKind,
+  key: string,
+  payload: object,
+  priority: WorkQueueItemPriority,
+  maxAttempts?: number,
+): boolean {
   if (queue.list().some((item) => item.idempotencyKey === key)) return false;
   // Payloads are plain data; the round trip gives the queue its JSON type.
-  queue.enqueue({ kind, idempotencyKey: key, priority, payload: JSON.parse(JSON.stringify(payload)) });
+  queue.enqueue({
+    kind,
+    idempotencyKey: key,
+    priority,
+    payload: JSON.parse(JSON.stringify(payload)),
+    ...(maxAttempts !== undefined && { maxAttempts }),
+  });
   return true;
 }
 
@@ -46,7 +59,8 @@ export function enqueueKillMutant(
   mutant: Mutant,
   priority: WorkQueueItemPriority,
 ): boolean {
-  return enqueue(queue, "kill-mutant", mutantKey(mutant), { unit, mutant }, priority);
+  // Omega dead-letters when attempts exceed maxAttempts, so 2 gives a mutant 3 runs.
+  return enqueue(queue, "kill-mutant", mutantKey(mutant), { unit, mutant }, priority, 2);
 }
 
 export function enqueueRescoreUnit(queue: WorkQueue, unit: UnitConfig): boolean {

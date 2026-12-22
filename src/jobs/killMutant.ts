@@ -1,0 +1,346 @@
+// Job: the six-step workflow that writes, verifies and commits a test for one mutant. SPEC.md section 7.
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import path from "node:path";
+import {
+  agentStep,
+  AgentWorkflowRunner,
+  defineWorkflow,
+  inputStep,
+  OmegaRuntime,
+  outputStep,
+  ToolRegistry,
+  toolStep,
+  type AgentWorkflowCheckpoint,
+  type JsonObject,
+  type ModelProvider,
+  type ToolDefinition,
+} from "@future-agi/omega-core";
+import { createModel, metered, registryOf, spendPolicy } from "../agents/models.ts";
+import { omegaWriter, type WriteRequest } from "../agents/omegaWriter.ts";
+import { parseTriage, triageAgent, type Triage } from "../agents/triage.ts";
+import type { UnitConfig } from "../config.ts";
+import { moneySpent, readJson, writeJson, type JobHandler, type NightContext } from "../night.ts";
+import { jobLabel, mutantOf, unitOf } from "../queue.ts";
+import { changedPaths, commitFile, findCommitByTrailer, git, resetFile } from "../tools/git.ts";
+import { commandLine, mutantKey, runSingleMutant, type Mutant } from "../tools/stryker.ts";
+import { runUnderEnvs } from "../tools/testRunner.ts";
+
+export const STEPS = ["input", "context", "triage", "write", "verify", "commit"] as const;
+
+const SOURCE_CONTEXT_LINES = 25;
+const TEST_HEAD_LINES = 80;
+const TEST_TIMEOUT_MS = 5 * 60_000;
+const FAILURE_OUTPUT_CHARS = 1500;
+
+export interface KillMutantOptions {
+  /** Default to the models named in the config. */
+  triageModel?: ModelProvider;
+  writerModel?: ModelProvider;
+  /** The single-mutant Stryker run. */
+  runMutant?: typeof runSingleMutant;
+}
+
+export interface Failure {
+  attempt: number;
+  reason: string;
+  testCode: string;
+}
+
+type Verdict =
+  | { skipped: true; reason: string }
+  | { skipped: false; ok: false; reason: string; testCode: string }
+  | { skipped: false; ok: true; testName: string; bug: string; testCode: string; commit?: string };
+
+export function graveyardPath(template: string, unit: UnitConfig): string {
+  return template
+    .replace("{testDir}", () => path.posix.dirname(unit.tests[0]!.replaceAll("\\", "/")))
+    .replace("{name}", () => unit.name);
+}
+
+export const keyHash = (key: string) => createHash("sha1").update(key).digest("hex");
+
+const readText = (file: string) => (existsSync(file) ? readFileSync(file, "utf8") : "");
+
+/** The text a report location covers. Lines and columns start at 1; the end column is exclusive. */
+export function originalText(source: string, { start, end }: Mutant["location"]): string {
+  const lines = source.split(/\r?\n/).slice(start.line - 1, end.line);
+  const last = lines.length - 1;
+  if (last < 0) return "";
+  lines[last] = lines[last]!.slice(0, end.column - 1);
+  lines[0] = lines[0]!.slice(start.column - 1);
+  return lines.join("\n");
+}
+
+export function mutantContext(targetDir: string, unit: UnitConfig, mutant: Mutant, graveyardFile: string, testCommand: string) {
+  const source = readFileSync(path.join(targetDir, unit.source), "utf8");
+  const first = Math.max(1, mutant.location.start.line - SOURCE_CONTEXT_LINES);
+  const sourceLines = source
+    .split(/\r?\n/)
+    .slice(first - 1, mutant.location.end.line + SOURCE_CONTEXT_LINES)
+    .map((line, i) => `${first + i}: ${line}`);
+  return {
+    file: unit.source,
+    line: mutant.location.start.line,
+    mutator: mutant.mutatorName,
+    source: sourceLines.join("\n"),
+    original: originalText(source, mutant.location),
+    mutated: mutant.replacement,
+    existingTest: readText(path.join(targetDir, unit.tests[0]!)).split(/\r?\n/).slice(0, TEST_HEAD_LINES).join("\n"),
+    existingTestFile: unit.tests[0]!,
+    graveyardFile,
+    testCommand: commandLine(testCommand, [graveyardFile]),
+  };
+}
+
+/** The task text, the same for both writers. */
+export function writerTask(context: ReturnType<typeof mutantContext>, triage: Triage, failures: Failure[]): string {
+  const { line, mutator } = context;
+  const parts = [
+    `A bug planted in ${context.file} at line ${line} (${mutator}) is not caught by any test.`,
+    `Original:\n${context.original}`,
+    `Mutated:\n${context.mutated}`,
+    `Source:\n${context.source}`,
+    `Start of the existing test file ${context.existingTestFile}:\n${context.existingTest}`,
+    `Graveyard file: ${context.graveyardFile}\nTest command: ${context.testCommand}`,
+    ...(triage.hint ? [`Hint: ${triage.hint}`] : []),
+    ...failures.map((f) => `Attempt ${f.attempt} failed: ${f.reason}\nIts graveyard file:\n${f.testCode}`),
+    [
+      "Rules:",
+      "- Change only the graveyard file. Never edit source files or existing tests.",
+      `- Add exactly one test(...) block, named "graveyard: ${mutator} at L${line} <short description of the bug>".`,
+      "- It must pass on the current code and fail on the mutated line.",
+      "- Assert on behaviour (return values, thrown errors), not on implementation details.",
+      "- Match the style and imports of the existing test file.",
+    ].join("\n"),
+  ];
+  return parts.join("\n\n");
+}
+
+function testNames(code: string): string[] {
+  return [...code.matchAll(/\b(?:test|it)\(\s*(['"`])(graveyard: (?:\\.|(?!\1).)*)\1/g)].map((match) => match[2]!);
+}
+
+async function committedText(repo: string, file: string): Promise<string> {
+  if ((await git(repo, ["ls-tree", "--name-only", "HEAD", "--", file])) === "") return "";
+  return git(repo, ["show", `HEAD:${file}`]);
+}
+
+/** A workflow step run by plain code. Its arguments are the previous step's output. */
+function step(id: string, run: (args: JsonObject) => Promise<object | string>) {
+  const tool: ToolDefinition = {
+    name: id,
+    description: id,
+    inputSchema: { type: "object" },
+    execute: async (args) => JSON.parse(JSON.stringify(await run(args))),
+  };
+  return toolStep(id, tool);
+}
+
+export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
+  const runMutant = options.runMutant ?? runSingleMutant;
+  const unpriced = new Set<string>();
+
+  return async (item, context: NightContext): Promise<JsonObject> => {
+    const { config, targetDir, nightDir, log, signal } = context;
+    const unit = unitOf(item);
+    const mutant = mutantOf(item);
+    const label = jobLabel(item);
+    const key = mutantKey(mutant);
+    const hash = keyHash(key);
+    const trailer = `Mutant-Id: ${key}`;
+    const { testCommand, verifyEnv } = config.target;
+    const graveyardFile = graveyardPath(config.target.graveyardFile, unit);
+    const graveyardFiles = new Set(config.units.map((other) => graveyardPath(config.target.graveyardFile, other)));
+    const checkpointFile = path.join(nightDir, "checkpoints", `${hash}.json`);
+    const attemptsFile = path.join(nightDir, "attempts", `${hash}.json`);
+    mkdirSync(path.dirname(checkpointFile), { recursive: true });
+    mkdirSync(path.dirname(attemptsFile), { recursive: true });
+    const failures = () => readJson<Failure[]>(attemptsFile) ?? [];
+
+    // A kill between the commit and the queue's record of it must not redo the work.
+    const committed = await findCommitByTrailer(targetDir, trailer);
+    if (committed) {
+      rmSync(checkpointFile, { force: true });
+      return { verdict: "killed", commit: committed };
+    }
+
+    const model = (role: "triage" | "writer") => {
+      const given = role === "triage" ? options.triageModel : options.writerModel;
+      const provider = given ?? createModel(config.models[role], config.env);
+      const price = config.models.prices?.[provider.id];
+      if (!price && !unpriced.has(provider.id)) {
+        unpriced.add(provider.id);
+        log.log("system", `no price for ${provider.id} in models.prices: its spend is not counted, runs are capped by tokens`);
+      }
+      return {
+        provider: metered(provider, price, context.spend),
+        budget: () => spendPolicy(provider, price, context.budgetUsd - moneySpent(nightDir)),
+      };
+    };
+    const triage = model("triage");
+    const describe = () => mutantContext(targetDir, unit, mutant, graveyardFile, testCommand);
+
+    const write = async (args: JsonObject) => {
+      const decision = parseTriage(String(args.content));
+      if (decision.verdict === "equivalent") return { skipped: true, reason: decision.reason };
+      await resetFile(targetDir, graveyardFile);
+      const request: WriteRequest = {
+        task: writerTask(describe(), decision, failures()),
+        targetDir,
+        graveyardFile,
+        testCommand,
+      };
+      if (config.writer === "tirion") log.log("system", "the tirion writer is not built yet: using the omega writer");
+      const writer = model("writer");
+      await omegaWriter(request, writer.provider, writer.budget());
+      return { skipped: false, reason: decision.reason };
+    };
+
+    const verify = async (args: JsonObject): Promise<Verdict> => {
+      const written = args.content as unknown as { skipped: boolean; reason: string };
+      if (written.skipped) return { skipped: true, reason: written.reason };
+      const file = path.join(targetDir, graveyardFile);
+      const testCode = readText(file);
+      const fail = (reason: string): Verdict => ({ skipped: false, ok: false, reason, testCode });
+
+      // Stryker's own leftovers are not the writer's work.
+      const changed = (await changedPaths(targetDir)).filter((p) => p !== graveyardFile && !p.startsWith(".stryker-tmp/"));
+      for (const other of changed) await resetFile(targetDir, other);
+      // Another unit's graveyard file is allowed to differ, but nothing unverified is kept.
+      const touched = changed.filter((p) => !graveyardFiles.has(p));
+      if (touched.length > 0) return fail(`writer touched ${touched.join(", ")}`);
+
+      const before = await committedText(targetDir, graveyardFile);
+      if (testCode === "" || testCode === before) return fail("writer added no test");
+      const names = testNames(testCode);
+      const lost = testNames(before).filter((name) => !names.includes(name));
+      if (lost.length > 0) return fail(`writer removed an earlier test: ${lost.join(", ")}`);
+
+      const runs = await runUnderEnvs(
+        { cwd: targetDir, testCommand, tests: [graveyardFile], timeoutMs: TEST_TIMEOUT_MS },
+        verifyEnv,
+      );
+      if (!runs.passed) {
+        const output = runs.runs.find((run) => !run.passed)?.output.slice(-FAILURE_OUTPUT_CHARS) ?? "";
+        return fail(`the test passed ${runs.passedRuns}/${runs.totalRuns} runs on the original code:\n${output}`);
+      }
+
+      const dir = path.join(nightDir, "stryker");
+      mkdirSync(dir, { recursive: true });
+      const status = await runMutant({
+        targetDir,
+        configPath: path.join(dir, `mutant-${hash}.config.json`),
+        reportPath: path.join(dir, `mutant-${hash}.json`),
+        testCommand,
+        concurrency: config.stryker.concurrency,
+        mutantTimeoutMs: config.stryker.timeoutMs,
+        runTimeoutMs: config.stryker.unitTimeoutMinutes * 60_000,
+        mutant,
+        graveyardFile,
+      });
+      if (status !== "Killed") return fail(`Stryker reports the mutant as ${status ?? "not found"}, not Killed`);
+
+      const testName = names.find((name) => !testNames(before).includes(name)) ?? "";
+      const described = testName.replace(/^graveyard: \S+ at L\d+\s*/, "");
+      const bug = described || `the change at line ${mutant.location.start.line} of ${unit.source} now fails a test`;
+      return { skipped: false, ok: true, testName, bug, testCode };
+    };
+
+    const commit = async (args: JsonObject): Promise<Verdict> => {
+      const verdict = args.content as unknown as Verdict;
+      if (verdict.skipped || !verdict.ok) return verdict;
+      const message =
+        `test(${unit.name}): kill ${mutant.mutatorName} mutant at L${mutant.location.start.line}\n\n` +
+        `${verdict.bug}\n\n${trailer}\n`;
+      const hashOfCommit = (await findCommitByTrailer(targetDir, trailer)) ?? (await commitFile(targetDir, graveyardFile, message));
+      return { ...verdict, commit: hashOfCommit };
+    };
+
+    const triager = triageAgent(triage.provider.id);
+    const definition = defineWorkflow({
+      id: "kill-mutant",
+      name: "Kill one mutant",
+      steps: [
+        inputStep("input"),
+        step("context", async () => describe()),
+        // Code no test runs cannot be equivalent in any way that matters: it needs a test.
+        mutant.status === "NoCoverage"
+          ? step("triage", async () => JSON.stringify({ verdict: "killable", reason: "no test covers it", hint: "" }))
+          : agentStep("triage", triager),
+        step("write", write),
+        step("verify", verify),
+        step("commit", commit),
+        outputStep("result"),
+      ],
+    });
+    const tools = new ToolRegistry();
+    for (const tool of definition.tools) tools.register(tool);
+    const runner = new AgentWorkflowRunner({
+      runtime: new OmegaRuntime({
+        providers: registryOf(triage.provider),
+        tools,
+        spendBudget: triage.budget(),
+        // Spend is counted in generate(), so calls must not stream.
+        streaming: "off",
+      }),
+      agents: [triager.spec],
+      // Every step is safe to run again after a kill, so no tool journal is kept.
+      journal: false,
+      onEvent: (event) => {
+        if (event.kind === "workflow.checkpointed" && event.checkpoint) writeJson(checkpointFile, event.checkpoint);
+      },
+    });
+
+    const input = {
+      input: JSON.parse(JSON.stringify({ unit, mutant, attempt: item.attempts + 1, previousFailures: failures() })),
+      ...(signal && { drain: signal }),
+    };
+    const saved = readJson<AgentWorkflowCheckpoint>(checkpointFile);
+    // A checkpoint with nothing left to run belongs to an attempt that is over.
+    const resumable = saved && saved.nextNodeIds.length > 0 ? saved : undefined;
+    if (resumable) {
+      const next = STEPS.indexOf(resumable.nextNodeIds[0] as (typeof STEPS)[number]);
+      if (next >= 0) log.log("system", `picked up again from step ${next + 1} of 6 (${STEPS[next]}) for ${label}`);
+    }
+
+    const discard = async () => {
+      await resetFile(targetDir, graveyardFile);
+      rmSync(checkpointFile, { force: true });
+    };
+    let result: Verdict;
+    try {
+      const run = resumable
+        ? await runner.resume(definition.workflow, input, { checkpoint: resumable })
+        : await runner.run(definition.workflow, input);
+      if (run.status !== "succeeded") {
+        const error = run.steps.find((s) => s.error)?.error ?? run.statusReason ?? run.status;
+        throw new Error(error);
+      }
+      result = (run.output as unknown as { content: Verdict }).content;
+    } catch (error) {
+      // After Ctrl+C the checkpoint and the test are kept for the next start.
+      if (!signal?.aborted) await discard();
+      throw error;
+    }
+
+    if (result.skipped) {
+      rmSync(checkpointFile, { force: true });
+      log.log("triage", `equivalent ${label}: ${result.reason}`, { key });
+      return { verdict: "equivalent", reason: result.reason };
+    }
+    if (!result.ok) {
+      if (!signal?.aborted) {
+        const attempt = item.attempts + 1;
+        const earlier = failures().filter((f) => f.attempt !== attempt);
+        writeJson(attemptsFile, [...earlier, { attempt, reason: result.reason, testCode: result.testCode }]);
+        await discard();
+      }
+      throw new Error(result.reason);
+    }
+    rmSync(checkpointFile, { force: true });
+    const passes = `${verifyEnv.length}/${verifyEnv.length}`;
+    log.log("hunter", `killed ${label} (test passes ${passes})`, { key, commit: result.commit });
+    return { verdict: "killed", commit: result.commit!, testName: result.testName, bug: result.bug };
+  };
+}

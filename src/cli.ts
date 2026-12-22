@@ -2,6 +2,7 @@
 import path from "node:path";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import { loadConfig } from "./config.ts";
+import { killMutantJob } from "./jobs/killMutant.ts";
 import { mutateUnitJob } from "./jobs/mutateUnit.ts";
 import { listNights, moneySpent, runNight } from "./night.ts";
 import { countJobs, holderPid, jobLabel, openQueue } from "./queue.ts";
@@ -66,7 +67,7 @@ async function night(rootDir: string, values: Record<string, unknown>, output: O
   try {
     await runNight({
       config,
-      handlers: { "mutate-unit": mutateUnitJob() },
+      handlers: { "mutate-unit": mutateUnitJob(), "kill-mutant": killMutantJob() },
       until: values.until as string | undefined,
       budgetUsd: values["budget-usd"] === undefined ? undefined : Number(values["budget-usd"]),
       signal: stop.signal,

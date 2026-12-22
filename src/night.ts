@@ -38,6 +38,9 @@ export interface NightContext {
   log: NightLog;
   /** Records model spend against the night's budget. */
   spend(usd: number): void;
+  budgetUsd: number;
+  /** Aborted by Ctrl+C. */
+  signal?: AbortSignal;
 }
 
 /** What it returns is kept on the done job as its result. Throwing fails the attempt. */
@@ -270,7 +273,7 @@ async function runJob(job: LeasedWork, handler: JobHandler, context: NightContex
 async function drain(context: NightContext, options: NightOptions, deadline: number): Promise<void> {
   const { queue, log, nightDir } = context;
   const now = options.now ?? Date.now;
-  const budget = options.budgetUsd ?? context.config.budgetUsd;
+  const budget = context.budgetUsd;
   const wrapUpAt = deadline - WRAP_UP_MS;
   let wrappingUp = false;
   let rescoresQueued = false;
@@ -335,6 +338,8 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
     queue,
     log,
     spend: (usd) => appendFileSync(path.join(nightDir, "spend.jsonl"), `${JSON.stringify({ usd })}\n`),
+    budgetUsd: options.budgetUsd ?? config.budgetUsd,
+    signal,
   };
 
   try {

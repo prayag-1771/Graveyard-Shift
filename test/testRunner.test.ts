@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { runCommand } from "../src/tools/exec.ts";
+import { runCommand, taskkillPath } from "../src/tools/exec.ts";
 import { buildTestCommand, runTests, runUnderEnvs } from "../src/tools/testRunner.ts";
 
 function script(t: TestContext, code: string): string {
@@ -14,6 +14,11 @@ function script(t: TestContext, code: string): string {
 }
 
 const base = { testCommand: "node fake-test.js {tests}", tests: ["a.test.js"], timeoutMs: 30_000 };
+
+test("taskkill is addressed by absolute path under SystemRoot", () => {
+  assert.equal(taskkillPath({ SystemRoot: "D:\\Win" }), "D:\\Win\\System32\\taskkill.exe");
+  assert.equal(taskkillPath({}), "C:\\Windows\\System32\\taskkill.exe");
+});
 
 test("{tests} becomes one argument per test file", () => {
   assert.deepEqual(buildTestCommand('npx jest {tests} --coverage=false -t "two words"', ["a.js", "b c.js"]), [

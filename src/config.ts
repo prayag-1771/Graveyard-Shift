@@ -36,12 +36,25 @@ export interface SonarConfig {
   complexityThreshold: number;
 }
 
+/** USD per million tokens, as Omega's price table takes it. */
+export interface ModelPrice {
+  inputPerMillionUsd: number;
+  outputPerMillionUsd: number;
+}
+
+export interface ModelsConfig {
+  triage: string;
+  writer: string;
+  /** By "provider:model". Without a price a model's spend cannot be counted in USD. */
+  prices?: Record<string, ModelPrice>;
+}
+
 export interface GraveyardConfig {
   target: TargetConfig;
   stryker: StrykerConfig;
   units: UnitConfig[];
   writer: Writer;
-  models: { triage: string; writer: string };
+  models: ModelsConfig;
   budgetUsd: number;
   until: string;
   /** Absent means SonarQube is not configured: units are ranked by line count. */
@@ -215,6 +228,21 @@ function readSonar(v: Validator, value: unknown): SonarConfig {
   };
 }
 
+function readPrices(v: Validator, value: unknown): Record<string, ModelPrice> {
+  const entries = Object.entries(v.object(value, "models.prices")).map(([model, entry]) => {
+    const field = `models.prices["${model}"]`;
+    const price = v.object(entry, field);
+    return [
+      model,
+      {
+        inputPerMillionUsd: v.positive(price.inputPerMillionUsd, `${field}.inputPerMillionUsd`),
+        outputPerMillionUsd: v.positive(price.outputPerMillionUsd, `${field}.outputPerMillionUsd`),
+      },
+    ] as const;
+  });
+  return Object.fromEntries(entries);
+}
+
 export function validateConfig(raw: unknown): GraveyardConfig {
   if (!isObject(raw)) throw new ConfigError("graveyard.config.json: expected a JSON object");
   const v = new Validator();
@@ -239,6 +267,7 @@ export function validateConfig(raw: unknown): GraveyardConfig {
     github: { owner: v.string(github.owner, "github.owner"), repo: v.string(github.repo, "github.repo") },
   };
   if (raw.sonar !== undefined) config.sonar = readSonar(v, raw.sonar);
+  if (models.prices !== undefined) config.models.prices = readPrices(v, models.prices);
 
   if (v.errors.length > 0) {
     throw new ConfigError(`Invalid graveyard.config.json:\n  ${v.errors.join("\n  ")}`);

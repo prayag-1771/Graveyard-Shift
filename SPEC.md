@@ -254,6 +254,11 @@ is not an attempt failure: the job is deferred (`defer`) by the delay the provid
 `<model> rate-limited, retrying in <n> s`. When a model is rate-limited for the rest of the day,
 the ladder (section 16) skips it.
 
+**Prices.** `models.prices` (optional) maps a model to `{ inputPerMillionUsd, outputPerMillionUsd }`.
+Omega needs a price to enforce `--budget-usd`. On a free tier there is nothing to pay, so prices
+are left out: each agent run is then capped at 500 000 tokens, the log says once per model that its
+spend is not counted, and the provider's own quota (above) is the real limit.
+
 ## 11. Commands
 
 | Command | What it does |

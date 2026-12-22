@@ -1,0 +1,105 @@
+// The Omega agent that writes a test into the graveyard file. See SPEC.md section 10.
+import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import {
+  agent,
+  OmegaRuntime,
+  ToolRegistry,
+  type ModelProvider,
+  type OmegaSpendBudgetPolicy,
+  type ToolDefinition,
+} from "@future-agi/omega-core";
+import { runTests } from "../tools/testRunner.ts";
+import { registryOf } from "./models.ts";
+
+const MAX_TURNS = 12;
+const MAX_READ_CHARS = 100_000;
+const TEST_TIMEOUT_MS = 5 * 60_000;
+
+/** What a writer is given; the Tirion writer takes the same. */
+export interface WriteRequest {
+  task: string;
+  targetDir: string;
+  /** Relative to the target, with forward slashes. */
+  graveyardFile: string;
+  testCommand: string;
+}
+
+const INSTRUCTIONS = `You write one test that catches a planted bug. Use read_file to look at the code,
+write_graveyard_test to write the graveyard file and run_graveyard_test to check that it passes.
+write_graveyard_test replaces the whole file: keep every test that is already in it.`;
+
+/** The absolute path of `file`, which must lie inside `root` and outside its .git directory. */
+export function insideTarget(root: string, file: string): string {
+  const check = (base: string, target: string) => {
+    const relative = path.relative(base, target);
+    const first = relative.split(path.sep)[0]!.toLowerCase();
+    if (relative === "" || first === ".." || first === ".git" || path.isAbsolute(relative)) {
+      throw new Error(`Not a file inside the target: ${file}`);
+    }
+  };
+  const absolute = path.resolve(root, file);
+  check(path.resolve(root), absolute);
+  // A symlink must not lead out of the target.
+  check(realpathSync(root), realpathSync(absolute));
+  return absolute;
+}
+
+export function writerTools({ targetDir, graveyardFile, testCommand }: WriteRequest): ToolDefinition[] {
+  return [
+    {
+      name: "read_file",
+      description: "Read a file of the project, by its path relative to the project root.",
+      inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+      execute: async (args) => readFileSync(insideTarget(targetDir, String(args.path)), "utf8").slice(0, MAX_READ_CHARS),
+    },
+    {
+      name: "write_graveyard_test",
+      description: `Replace the content of ${graveyardFile}, the only file you may write.`,
+      inputSchema: { type: "object", properties: { code: { type: "string" } }, required: ["code"] },
+      execute: async (args) => {
+        if (typeof args.code !== "string" || args.code.trim() === "") throw new Error("code is empty");
+        const file = path.resolve(targetDir, graveyardFile);
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(`${file}.tmp`, args.code);
+        renameSync(`${file}.tmp`, file);
+        return `wrote ${graveyardFile}`;
+      },
+    },
+    {
+      name: "run_graveyard_test",
+      description: "Run only the graveyard file against the current code.",
+      inputSchema: { type: "object", properties: {} },
+      execute: async () => {
+        const run = await runTests({ cwd: targetDir, testCommand, tests: [graveyardFile], timeoutMs: TEST_TIMEOUT_MS });
+        return { passed: run.passed, output: run.output };
+      },
+    },
+  ];
+}
+
+export async function omegaWriter(
+  request: WriteRequest,
+  model: ModelProvider,
+  spendBudget: OmegaSpendBudgetPolicy,
+): Promise<void> {
+  const tools = new ToolRegistry();
+  const definitions = writerTools(request);
+  for (const tool of definitions) tools.register(tool);
+  const writer = agent({
+    id: "writer",
+    name: "Test writer",
+    instructions: INSTRUCTIONS,
+    model: model.id,
+    tools: definitions.map((tool) => tool.name),
+  });
+  // Streaming is off so that every call goes through generate(), where spend is counted.
+  const runtime = new OmegaRuntime({
+    providers: registryOf(model),
+    tools,
+    maxTurns: MAX_TURNS,
+    spendBudget,
+    streaming: "off",
+  });
+  await runtime.run(writer.spec, { input: request.task });
+}
