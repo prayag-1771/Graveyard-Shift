@@ -71,6 +71,32 @@ test("Vortex variables are passed only when set", () => {
   assert.deepEqual(tirionEnv({ PATH: "p", TIRION_VORTEX_PROJECT: "k" }), { PATH: "p", TIRION_VORTEX_PROJECT: "k" });
 });
 
+const configured = { providerProfile: "config-profile", baseModel: "config-model" };
+const fromEnv = { TIRION_BUILD_PROVIDER_PROFILE: "env-profile", TIRION_BUILD_BASE_MODEL: "env-model" };
+const fromConfig = { TIRION_BUILD_PROVIDER_PROFILE: "config-profile", TIRION_BUILD_BASE_MODEL: "config-model" };
+
+test("the model choice comes from the config, the environment, or neither; the environment wins", () => {
+  assert.deepEqual(tirionEnv({}, configured), fromConfig);
+  assert.deepEqual(tirionEnv(fromEnv), fromEnv);
+  assert.deepEqual(tirionEnv(fromEnv, configured), fromEnv);
+  assert.deepEqual(tirionEnv({}), {});
+  assert.deepEqual(tirionEnv({}, {}), {});
+  // Each value is chosen on its own, and an empty variable is not set.
+  const mixed = { TIRION_BUILD_PROVIDER_PROFILE: "", TIRION_BUILD_BASE_MODEL: "env-model" };
+  assert.deepEqual(tirionEnv(mixed, configured), { ...fromConfig, TIRION_BUILD_BASE_MODEL: "env-model" });
+  assert.deepEqual(tirionEnv({ TIRION_REASONING_EFFORT: "low" }), { TIRION_REASONING_EFFORT: "low" });
+});
+
+test("the configured model reaches a tirion started without it in the environment", async (t) => {
+  const { request, saw } = await setup(t);
+  // This machine may have its own choice set.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^TIRION_/i.test(name)));
+  await tirionWriter(request, { env, tirion: configured }, standIn("ok"));
+  const seen = saw().env;
+  for (const [name, value] of Object.entries(fromConfig)) assert.equal(seen[name], value);
+  assert.equal(seen.TIRION_REASONING_EFFORT, undefined);
+});
+
 test("an incomplete run goes on to verify; a crash, a timeout and a rate limit do not", async (t) => {
   const { request } = await setup(t);
   const config = { env: { ...process.env } };

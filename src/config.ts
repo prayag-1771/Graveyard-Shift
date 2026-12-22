@@ -49,11 +49,18 @@ export interface ModelsConfig {
   prices?: Record<string, ModelPrice>;
 }
 
+/** The model the Tirion writer uses; the matching environment variables win. */
+export interface TirionConfig {
+  providerProfile?: string;
+  baseModel?: string;
+}
+
 export interface GraveyardConfig {
   target: TargetConfig;
   stryker: StrykerConfig;
   units: UnitConfig[];
   writer: Writer;
+  tirion?: TirionConfig;
   models: ModelsConfig;
   budgetUsd: number;
   until: string;
@@ -243,6 +250,15 @@ function readPrices(v: Validator, value: unknown): Record<string, ModelPrice> {
   return Object.fromEntries(entries);
 }
 
+function readTirion(v: Validator, value: unknown): TirionConfig {
+  const t = v.object(value, "tirion");
+  const result: TirionConfig = {};
+  for (const key of ["providerProfile", "baseModel"] as const) {
+    if (t[key] !== undefined) result[key] = v.string(t[key], `tirion.${key}`);
+  }
+  return result;
+}
+
 /** The config with only the named units. An unknown name is an error. */
 export function selectUnits<T extends GraveyardConfig>(config: T, names: string[]): T {
   const valid = config.units.map((unit) => unit.name);
@@ -277,6 +293,7 @@ export function validateConfig(raw: unknown, source = "graveyard.config.json"): 
     github: { owner: v.string(github.owner, "github.owner"), repo: v.string(github.repo, "github.repo") },
   };
   if (raw.sonar !== undefined) config.sonar = readSonar(v, raw.sonar);
+  if (raw.tirion !== undefined) config.tirion = readTirion(v, raw.tirion);
   if (models.prices !== undefined) config.models.prices = readPrices(v, models.prices);
 
   if (v.errors.length > 0) {

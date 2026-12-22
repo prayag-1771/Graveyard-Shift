@@ -36,6 +36,21 @@ test("writer, sonar and the complexity threshold are optional", () => {
   assert.equal(validateConfig(raw).sonar, undefined);
 });
 
+test("the tirion model choice is optional, and its values must be non-empty strings", () => {
+  const raw = sample();
+  assert.deepEqual(validateConfig(raw).tirion, { providerProfile: "claude_code", baseModel: "claude-sonnet-5-6" });
+  raw.tirion = { baseModel: "m" };
+  assert.deepEqual(validateConfig(raw).tirion, { baseModel: "m" });
+  delete raw.tirion;
+  assert.equal(validateConfig(raw).tirion, undefined);
+  for (const value of ["", " ", 5, null]) {
+    raw.tirion = { providerProfile: value, baseModel: value };
+    assert.throws(() => validateConfig(raw), /tirion\.providerProfile: [\s\S]*tirion\.baseModel: /);
+  }
+  raw.tirion = "claude";
+  assert.throws(() => validateConfig(raw), /tirion: expected an object/);
+});
+
 test("missing fields are all named", () => {
   const raw = sample();
   delete raw.target.baseBranch;
