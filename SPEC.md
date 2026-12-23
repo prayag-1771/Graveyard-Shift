@@ -641,6 +641,30 @@ Each target has `name`, `weight` (default 1) and its own units, Sonar project ke
 - **GitHub Actions:** `templates/graveyard-nightly.yml` for a self-hosted runner: a `schedule`
   trigger, `concurrency` so two nights never overlap, and `actions/cache` keyed by night date for
   `runs/` and `state/`, so a cancelled job resumes on the next run. Install steps in the README.
+- **Staying awake** (`src/awake.ts`). While `night` runs, it asks the system not to sleep when idle,
+  and lets go when it ends, also when it is killed. Windows: a hidden `powershell` child that calls
+  `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` and exits when the night's process is
+  gone (it checks the parent pid every 30 s). macOS: `caffeinate -i -w <pid>`. Linux: `systemd-inhibit
+  --what=idle:sleep` around a wait on the pid, when `systemd-inhibit` exists. Where none works, the log
+  says `could not keep the machine awake: <reason>` and the night goes on. The log says `keeping the
+  machine awake while the night runs` once. `awake: false` in the config turns it off.
+- **Lid warning.** A closed laptop lid still sleeps the machine. On Windows, `plan` and the start of
+  `night` read the lid action for the current power scheme (`powercfg /q SCHEME_CURRENT SUB_BUTTONS
+  LIDACTION`, plugged in and on battery) and, when it is sleep or hibernate, say `closing the lid
+  will put the machine to sleep; keep it open or set the lid to do nothing`. It never changes the
+  setting.
+- **Noticing sleep.** A timer ticks every 30 s (unref'd, so it never keeps the process alive). Timers do
+  not fire while the machine sleeps, and the night never blocks its event loop for minutes, so when
+  two ticks are more than 2 minutes apart by the wall clock, the machine slept in between (whether a
+  monotonic clock counts sleep differs by system, so it is not used):
+  the log says `the machine slept from HH:MM to HH:MM`, `events.jsonl` gets a `slept` event, and the
+  morning report lists each sleep under What I did (`Slept: 07:35 to 11:59 (4 h 24 min)`), and counts
+  hours worked without it. On the first real night the lid was closed at 07:35 and the machine slept
+  until 11:59 with no line in the log about it.
+  The report also finds sleeps the timer did not see (a night begun before it existed, or a process
+  that slept and was then killed): while a job is leased, its lease is renewed every 10 s, so a gap of
+  more than 2 minutes between two events of the same lease in a queue file is a sleep from the first
+  to the second. Sleeps found both ways are merged.
 
 ## 23. Evaluation
 
