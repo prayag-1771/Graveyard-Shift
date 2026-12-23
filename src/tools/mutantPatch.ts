@@ -4,23 +4,13 @@ import path from "node:path";
 import { readJson, writeJson } from "../night.ts";
 import { workerDir } from "../workers.ts";
 import { git } from "./git.ts";
-import type { Mutant } from "./stryker.ts";
+import { patchedSource, type Mutant } from "../engines/engine.ts";
 
 /** Written before a source file is patched, so that a restart knows what to restore. */
 const journalFile = (nightDir: string, worker?: number) =>
   path.join(nightDir, worker === undefined ? "patch.json" : `patch-w${worker}.json`);
 
-/** Lines and columns both start at 1, as the report gives them; the end column is exclusive. */
-export function patchedSource(source: string, { location, replacement }: Mutant): string {
-  const starts = [source.startsWith("\uFEFF") ? 1 : 0];
-  for (let at = source.indexOf("\n"); at >= 0; at = source.indexOf("\n", at + 1)) starts.push(at + 1);
-  const offset = ({ line, column }: Mutant["location"]["start"]) => {
-    const start = starts[line - 1];
-    if (start === undefined) throw new Error(`The mutant's line ${line} is not in the file`);
-    return start + column - 1;
-  };
-  return source.slice(0, offset(location.start)) + replacement + source.slice(offset(location.end));
-}
+export { patchedSource };
 
 export async function applyMutant(
   targetDir: string,

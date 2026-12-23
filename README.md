@@ -180,6 +180,13 @@ turns that off). Closing a laptop lid can still put it to sleep: `plan` warns wh
 4. If the writer is Tirion, install and sign in to it on the runner.
 5. Set the cron time in the workflow (UTC) and `until` in the config.
 
+## Python targets
+
+Set `"engine": "mutmut"` in the target (the default is `stryker`), with a pytest `testCommand` such as
+`python -m pytest {tests}`. Graveyard files are named `test_<name>_graveyard.py`. mutmut 3.10 or later
+is needed; the crew installs it with pip. No real mutmut run has been tried yet. On Windows,
+Application Control can block one of its libraries (`libcst`); run Python targets on Linux or in WSL.
+
 ## Tools
 
 - **Tirion**: built this repo from [SPEC.md](SPEC.md) and [BUILD_PROMPTS.md](BUILD_PROMPTS.md), and

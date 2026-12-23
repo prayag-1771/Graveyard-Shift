@@ -4,7 +4,8 @@ import path from "node:path";
 import { writeJson, readJson, type JobHandler } from "../night.ts";
 import { enqueueKillMutant, unitOf } from "../queue.ts";
 import { graveyardPath } from "../state/hashes.ts";
-import { mutantKey, runUnit, survivors, type Score } from "../tools/stryker.ts";
+import { mutantKey, survivors, type Score } from "../engines/engine.ts";
+import { engineFor } from "../engines/select.ts";
 
 export type Scores = Record<string, { source: string; baseline: Score; after?: Score }>;
 
@@ -16,16 +17,14 @@ export function mutateUnitJob(options: { strykerBin?: string } = {}): JobHandler
     // Tests of earlier nights that were merged count, or their mutants would survive again.
     const graveyardFile = graveyardPath(config.target.graveyardFile, unit);
     const tests = existsSync(path.join(targetDir, graveyardFile)) ? [...unit.tests, graveyardFile] : unit.tests;
-    const { mutants, score } = await runUnit({
-      targetDir,
+    const target = { dir: targetDir, config: config.target };
+    const { mutants, score } = await engineFor(config.target).runUnit(target, unit, {
       configPath: path.join(dir, `${unit.name}.config.json`),
       reportPath: path.join(dir, `${unit.name}.json`),
-      testCommand: config.target.testCommand,
       concurrency: config.stryker.concurrency,
       mutantTimeoutMs: config.stryker.timeoutMs,
       runTimeoutMs: config.stryker.unitTimeoutMinutes * 60_000,
-      strykerBin: options.strykerBin,
-      source: unit.source,
+      bin: options.strykerBin,
       tests,
     });
 

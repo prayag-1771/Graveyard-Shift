@@ -30,13 +30,13 @@ import {
 } from "./queue.ts";
 import { unitHashes, type UnitHashes } from "./state/hashes.ts";
 import { ledgerPath, openLedger, type Ledger, type MutantEntry, type UnitScan } from "./state/ledger.ts";
-import { runCommand } from "./tools/exec.ts";
 import { checkoutBranch, git, trailerValues } from "./tools/git.ts";
 import { restoreLeftovers } from "./tools/mutantPatch.ts";
 import { readEvidence } from "./tools/probe.ts";
 import { createTracing } from "./tracing.ts";
 import { prioritize, rankBySonar, SonarClient, type FileMeasures, type Priority } from "./tools/sonar.ts";
-import { mutantKey, type Mutant, type Score } from "./tools/stryker.ts";
+import { installStep, mutantKey, type Mutant, type Score } from "./engines/engine.ts";
+import { engineFor } from "./engines/select.ts";
 import { buildTestCommand } from "./tools/testRunner.ts";
 import {
   MERGE_EVERY_MS,
@@ -50,7 +50,6 @@ import {
 export const WRAP_UP_MS = 45 * 60_000;
 const RETRY_MS = 60_000;
 const CLONE_TIMEOUT_MS = 10 * 60_000;
-const INSTALL_TIMEOUT_MS = 15 * 60_000;
 const RETRY_DEAD_AFTER_DAYS = 7;
 const DAY_MS = 24 * 60 * 60_000;
 
@@ -269,23 +268,9 @@ export async function prepareTarget({ config, night, targetDir }: NightContext):
   }
   await checkoutBranch(targetDir, `${target.nightBranchPrefix}${night}`, `origin/${target.baseBranch}`);
 
-  const run = async (command: string, args: string[]) => {
-    const result = await runCommand(command, args, {
-      cwd: targetDir,
-      timeoutMs: INSTALL_TIMEOUT_MS,
-      maxOutputChars: 4000,
-    });
-    if (result.timedOut || result.exitCode !== 0) {
-      const how = result.timedOut ? "timed out" : `exit ${result.exitCode}`;
-      throw new Error(`${command} ${args.join(" ")} failed (${how}):\n${result.output}`);
-    }
-  };
   const [command, ...args] = buildTestCommand(target.install, []);
-  await run(command!, args);
-  if (!existsSync(path.join(targetDir, "node_modules", "@stryker-mutator", "core"))) {
-    await run("npm", ["install", "--no-save", "@stryker-mutator/core"]);
-  }
-  rmSync(path.join(targetDir, ".stryker-tmp"), { recursive: true, force: true });
+  await installStep(targetDir, command!, args);
+  await engineFor(target).prepare({ dir: targetDir, config: target });
 }
 
 /** Without Sonar the units are ranked by line count. */

@@ -33,7 +33,11 @@ import { jobLabel, mutantOf, unitOf } from "../queue.ts";
 import { graveyardPath } from "../state/hashes.ts";
 import { changedPaths, commitFile, findCommitByTrailer, git, resetFile } from "../tools/git.ts";
 import { readEvidence, runProbe, writeEvidence, type Witness } from "../tools/probe.ts";
-import { commandLine, mutantKey, runSingleMutant, type Mutant } from "../tools/stryker.ts";
+import { commandLine, mutantKey, type Mutant } from "../engines/engine.ts";
+import { pythonOf } from "../engines/mutmut.ts";
+import { engineFor } from "../engines/select.ts";
+import type { runSingleMutant } from "../engines/stryker.ts";
+import { pyBlocks, pyParses } from "../tools/pythonTests.ts";
 import { parses, putBack } from "../tools/graveyardFile.ts";
 import { lintAddedTests } from "../tools/testLint.ts";
 import { runUnderEnvs } from "../tools/testRunner.ts";
@@ -137,7 +141,9 @@ export function writerTask(
     [
       "Rules:",
       "- Change only the graveyard file. Never edit source files or existing tests.",
-      `- Add exactly one test(...) block, named "graveyard: ${mutator} at L${line} <short description of the bug>".`,
+      context.graveyardFile.endsWith(".py")
+        ? `- Add exactly one top-level pytest function, test_graveyard_<what it checks>, whose docstring is """graveyard: ${mutator} at L${line} <short description of the bug>""".`
+        : `- Add exactly one test(...) block, named "graveyard: ${mutator} at L${line} <short description of the bug>".`,
       "- It must pass on the current code and fail on the mutated line.",
       "- Assert on behaviour (return values, thrown errors), not on implementation details.",
       "- Match the style and imports of the existing test file.",
@@ -148,6 +154,8 @@ export function writerTask(
 
 export function testNames(code: string): string[] {
   // A backslash can only start an escape, so there is one way to read a name and no backtracking.
+  const python = pyBlocks(code).map((block) => block.name);
+  if (python.length > 0) return python;
   return [...code.matchAll(/\b(?:test|it)\(\s*(['"`])(graveyard: (?:\\.|(?!\1|\\).)*)\1/g)].map((match) => match[2]!);
 }
 
@@ -168,7 +176,6 @@ function step(id: string, run: (args: JsonObject) => Promise<object | string>) {
 }
 
 export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
-  const runMutant = options.runMutant ?? runSingleMutant;
   const unpriced = new Set<string>();
   // Read once per night, then kept: per-minute limits last from one job to the next.
   let cached: ModelQuota | undefined;
@@ -300,7 +307,7 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
         const reply = await onModels("prober", namesFor("prober"), async (model, spendBudget) => {
           // Spend is counted in generate(), so calls must not stream.
           const runtime = new OmegaRuntime({ ...traced, providers: registryOf(model), spendBudget, streaming: "off" });
-          return String((await runtime.run(proberAgent(model.id).spec, { input: question, sessionId })).content);
+          return String((await runtime.run(proberAgent(model.id, unit.source.endsWith(".py")).spec, { input: question, sessionId })).content);
         });
         if (reply === undefined) {
           log.log("hunter", `witness search skipped for ${label}: no model free`, { key });
@@ -428,7 +435,10 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       const restored = putBack(before, testCode);
       if (restored.dropped.length > 0) {
         const scratch = path.join(nightDir, `parse-${hash}`);
-        if (!(await parses(restored.code, scratch, /\.[cm]?tsx?$/.test(graveyardFile)))) {
+        const readable = graveyardFile.endsWith(".py")
+          ? await pyParses(restored.code, scratch, pythonOf(testCommand))
+          : await parses(restored.code, scratch, /\.[cm]?tsx?$/.test(graveyardFile));
+        if (!readable) {
           return fail(`writer removed an earlier test: ${restored.dropped.join(", ")}`);
         }
         testCode = restored.code;
@@ -459,7 +469,12 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       // be scanning the unit again at the same time.
       const report = path.join(dir, `${unit.name}.json`);
       const reportPath = context.worker === undefined ? report : path.join(dir, `mutant-${hash}.report.json`);
-      const status = await runMutant({
+      const engine = engineFor(config.target);
+      const runOne: typeof runSingleMutant =
+        options.runMutant ??
+        (({ strykerBin: bin, ...opts }) =>
+          engine.runOne({ dir: targetDir, config: config.target }, unit, opts.mutant, opts.graveyardFile, { ...opts, bin }));
+      const status = await runOne({
         targetDir,
         configPath: path.join(dir, `mutant-${hash}.config.json`),
         reportPath,
@@ -474,7 +489,8 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       if (reportPath !== report && existsSync(reportPath)) renameSync(reportPath, report);
       mkdirSync(path.dirname(verifiedFile), { recursive: true });
       writeJson(verifiedFile, { base: keyHash(before) });
-      if (status !== "Killed") return fail(`Stryker reports the mutant as ${status ?? "not found"}, not Killed`);
+      const reporter = engine.name === "mutmut" ? "mutmut" : "Stryker";
+      if (status !== "Killed") return fail(`${reporter} reports the mutant as ${status ?? "not found"}, not Killed`);
 
       const testName = names.find((name) => !testNames(before).includes(name)) ?? "";
       const described = testName.replace(/^graveyard: \S+ at L\d+\s*/, "");

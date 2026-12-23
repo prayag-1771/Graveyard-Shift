@@ -4,6 +4,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { UnitConfig } from "../config.ts";
+import { pythonProbe } from "../engines/mutmut.ts";
 import { readJson, writeJson } from "../night.ts";
 import { excludeFromGit } from "./git.ts";
 import { applyMutant, restoreMutant } from "./mutantPatch.ts";
@@ -127,17 +128,20 @@ export async function runProbe(request: ProbeRequest): Promise<ProbeOutcome> {
   const { targetDir, nightDir, unit, mutant, key, cases, timeoutMs } = request;
   const hash = createHash("sha256").update(key).digest("hex");
   const testDir = path.posix.dirname(unit.tests[0]!.replaceAll("\\", "/"));
-  const test = `${testDir}/${FOLDER}/${hash}.test.js`;
+  const python = unit.source.endsWith(".py");
+  const test = `${testDir}/${FOLDER}/${python ? `test_${hash.slice(0, 32)}.py` : `${hash}.test.js`}`;
   const testPath = path.join(targetDir, test);
   const out = path.resolve(nightDir, "probe", `${hash}.json`);
   await excludeFromGit(targetDir, `${FOLDER}/`);
   mkdirSync(path.dirname(testPath), { recursive: true });
   mkdirSync(path.dirname(out), { recursive: true });
-  writeFileSync(testPath, probeFile(request.imports, cases, timeoutMs));
+  writeFileSync(testPath, python ? pythonProbe(request.imports, cases) : probeFile(request.imports, cases, timeoutMs));
+  // Python takes a cached .pyc for a source of the same size and second: a mutant would not be seen.
+  const fresh: Record<string, string> = python ? { PYTHONDONTWRITEBYTECODE: "1", PYTHONPYCACHEPREFIX: `${out}.pycache` } : {};
 
   const run = async () => {
     rmSync(out, { force: true });
-    const env = { ...request.env, GRAVEYARD_PROBE_OUT: out };
+    const env = { ...request.env, ...fresh, GRAVEYARD_PROBE_OUT: out };
     const done = await runTests({ cwd: targetDir, testCommand: request.testCommand, tests: [test], env, timeoutMs });
     return { ...done, results: readResults(out) };
   };

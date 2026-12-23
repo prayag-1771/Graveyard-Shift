@@ -2,6 +2,7 @@
 import { rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { runCommand } from "./exec.ts";
+import { pyBlocks, pyNewGraveyard, pyNewTests, pyPutBack, pyWithTests } from "./pythonTests.ts";
 import { codeOnly, graveyardBlocks, type TestBlock } from "./testLint.ts";
 
 /** A top-level import or require statement, on one line or, for `import {...}`, several. */
@@ -90,6 +91,7 @@ function append(source: string, parts: string[]): string {
 
 /** A new graveyard file starts with the existing test file's imports, their paths made its own. */
 export function newGraveyard(existingTest: string, existingTestFile: string, graveyardFile: string): string {
+  if (graveyardFile.endsWith(".py")) return pyNewGraveyard(existingTest);
   const from = path.posix.dirname(existingTestFile);
   const to = path.posix.dirname(graveyardFile);
   const moved = (quoted: string, quote: string, specifier: string) => {
@@ -108,7 +110,8 @@ export interface Added {
 }
 
 /** Splits what a writer sends into imports and the rest, leaving out tests that `base` already has. */
-export function newTests(base: string, code: string): Added {
+export function newTests(base: string, code: string, python = false): Added {
+  if (python) return pyNewTests(base, code);
   const earlier = new Set(graveyardBlocks(base).map((block) => block.name));
   const imports = importsOf(code);
   const rest = without(code, imports);
@@ -123,13 +126,15 @@ export function newTests(base: string, code: string): Added {
 }
 
 /** `base` with the tests added at the end and their new imports at the top. */
-export function withTests(base: string, added: Added[]): string {
+export function withTests(base: string, added: Added[], python = false): string {
+  if (python) return pyWithTests(base, added);
   const imports = added.flatMap((each) => each.imports);
   return append(addImports(base, imports), added.map((each) => each.body).filter(Boolean));
 }
 
 /** Puts the tests of `before` that `after` no longer has back, with any import they may need. */
 export function putBack(before: string, after: string): { code: string; dropped: string[] } {
+  if (pyBlocks(before).length > 0) return pyPutBack(before, after);
   const kept = new Set(graveyardBlocks(after).map((block) => block.name));
   const lost = graveyardBlocks(before).filter((block) => !kept.has(block.name));
   if (lost.length === 0) return { code: after, dropped: [] };

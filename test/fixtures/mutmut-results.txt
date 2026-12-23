@@ -1,0 +1,10 @@
+    calc.core.x_add__mutmut_1: survived
+    calc.core.x_subtract__mutmut_1: killed
+    calc.core.xǁTillǁ__init____mutmut_1: no tests
+    calc.core.xǁTillǁtake__mutmut_1: survived
+    calc.core.xǁTillǁtake__mutmut_2: timeout
+    calc.core.xǁTillǁtake__mutmut_3: suspicious
+    calc.core.xǁTillǁtake__mutmut_4: segfault
+    calc.core.xǁTillǁtake__mutmut_5: skipped
+    calc.core.xǁTillǁtake__mutmut_6: not checked
+    calc.core.xǁTillǁtake__mutmut_7: caught by type check

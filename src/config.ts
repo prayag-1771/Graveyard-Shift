@@ -14,6 +14,8 @@ export interface TargetConfig {
   testCommand: string;
   graveyardFile: string;
   verifyEnv: Record<string, string>[];
+  /** The mutation engine; absent means stryker. */
+  engine?: "stryker" | "mutmut";
 }
 
 export interface StrykerConfig {
@@ -242,7 +244,13 @@ class Validator {
 function readTarget(v: Validator, value: unknown, at = "target"): TargetConfig {
   const t = v.object(value, at);
   const testCommand = v.matching(t.testCommand, `${at}.testCommand`, /\{tests\}/, 'a command containing "{tests}"');
-  const graveyardFile = v.matching(t.graveyardFile, `${at}.graveyardFile`, /\{name\}/, 'a path containing "{name}"');
+  const engine = t.engine === undefined ? undefined : v.oneOf(t.engine, `${at}.engine`, ["stryker", "mutmut"]);
+  // pytest finds a Python graveyard file by its name, which therefore has a default.
+  const named = t.graveyardFile ?? (engine === "mutmut" ? "{testDir}/test_{name}_graveyard.py" : undefined);
+  const graveyardFile = v.matching(named, `${at}.graveyardFile`, /\{name\}/, 'a path containing "{name}"');
+  if (engine === "mutmut" && graveyardFile && !/(^|\/)test_[^/]*\.py$/.test(graveyardFile)) {
+    v.errors.push(`${at}.graveyardFile: for mutmut the file name must be test_....py`);
+  }
   const verifyEnv = v.array(t.verifyEnv, `${at}.verifyEnv`).map((entry, i) => {
     const vars = v.object(entry, `${at}.verifyEnv[${i}]`);
     for (const [key, item] of Object.entries(vars)) {
@@ -263,6 +271,7 @@ function readTarget(v: Validator, value: unknown, at = "target"): TargetConfig {
     testCommand,
     graveyardFile,
     verifyEnv,
+    ...(engine && { engine }),
   };
 }
 

@@ -1,5 +1,7 @@
 // Mechanical checks on the test block the writer added, with no model. SPEC.md section 18.
 
+import { pyBlocks, pyLint } from "./pythonTests.ts";
+
 const MAX_LINES = 40;
 
 export interface LintContext {
@@ -75,6 +77,9 @@ export function codeOnly(source: string): string {
 
 /** The `test(...)` and `it(...)` blocks named "graveyard: ...", `.only` and the like included. */
 export function graveyardBlocks(source: string): TestBlock[] {
+  // No JavaScript file has a `def test_...` with such a docstring at the start of a line.
+  const python = pyBlocks(source);
+  if (python.length > 0) return python;
   const code = codeOnly(source);
   const starts = source.matchAll(/\b(?:test|it)(?:\.\w+)*\(\s*(['"`])(graveyard: (?:\\.|(?!\1|\\).)*)\1/g);
   return [...starts]
@@ -141,6 +146,11 @@ export function lintAddedTests(before: string, after: string, context: LintConte
   const added = graveyardBlocks(after).filter((block) => !earlier.has(block.name));
   if (added.length === 0) return 'lint graveyard-test: no new test(...) block named "graveyard: ..."';
   for (const { code: raw } of added) {
+    if (/^(?:@|(?:async )?def )/.test(raw)) {
+      const broken = pyLint(raw, context.existingTest);
+      if (broken) return broken;
+      continue;
+    }
     const code = codeOnly(raw);
     const rule = RULES.find((candidate) => candidate.broken(code, raw, context));
     if (rule) return `lint ${rule.name}: ${rule.message}`;

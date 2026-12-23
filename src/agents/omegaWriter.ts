@@ -35,6 +35,12 @@ add_graveyard_test appends: send only your new test(...) block and the imports i
 that are already in the file. A new file gets the imports of the existing test file. To correct your own
 test, call add_graveyard_test again with the same test name.`;
 
+const PYTHON_INSTRUCTIONS = `You write one test that catches a planted bug. Use read_file to look at the code,
+add_graveyard_test to add your test to the graveyard file and run_graveyard_test to check that it passes.
+add_graveyard_test appends: send only your new test function and the imports it needs, never the tests
+that are already in the file. A new file gets the imports of the existing test file. To correct your own
+test, call add_graveyard_test again with a function whose docstring is the same.`;
+
 /** The absolute path of `file`, which must lie inside `root` and outside its .git directory. */
 export function insideTarget(root: string, file: string): string {
   const check = (base: string, target: string) => {
@@ -53,6 +59,7 @@ export function insideTarget(root: string, file: string): string {
 
 export function writerTools({ targetDir, graveyardFile, testCommand, existingTestFile }: WriteRequest): ToolDefinition[] {
   const file = path.resolve(targetDir, graveyardFile);
+  const python = graveyardFile.endsWith(".py");
   /** The file as it was before this writer's first test; what it added since may be replaced by it. */
   let base: string | undefined;
   let added: Added[] = [];
@@ -71,17 +78,17 @@ export function writerTools({ targetDir, graveyardFile, testCommand, existingTes
     },
     {
       name: "add_graveyard_test",
-      description: `Append new test(...) blocks to ${graveyardFile}, the only file you may write.`,
+      description: `Append new ${python ? "test functions" : "test(...) blocks"} to ${graveyardFile}, the only file you may write.`,
       inputSchema: { type: "object", properties: { code: { type: "string" } }, required: ["code"] },
       execute: async (args) => {
         if (typeof args.code !== "string" || args.code.trim() === "") throw new Error("code is empty");
         base ??= readBase();
-        const next = newTests(base, args.code);
+        const next = newTests(base, args.code, python);
         // A test sent again, and anything without a test, gives way to what is sent now.
         added = added.filter((each) => each.names.length > 0 && !each.names.some((name) => next.names.includes(name)));
         added.push(next);
         mkdirSync(path.dirname(file), { recursive: true });
-        writeFileSync(`${file}.tmp`, withTests(base, added));
+        writeFileSync(`${file}.tmp`, withTests(base, added, python));
         renameSync(`${file}.tmp`, file);
         return `added to ${graveyardFile}`;
       },
@@ -110,7 +117,7 @@ export async function omegaWriter(
   const writer = agent({
     id: "writer",
     name: "Test writer",
-    instructions: INSTRUCTIONS,
+    instructions: request.graveyardFile.endsWith(".py") ? PYTHON_INSTRUCTIONS : INSTRUCTIONS,
     model: model.id,
     tools: definitions.map((tool) => tool.name),
   });

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { readJson, writeJson, type JobHandler } from "../night.ts";
 import { unitOf } from "../queue.ts";
-import { runUnit } from "../tools/stryker.ts";
+import { engineFor } from "../engines/select.ts";
 import { graveyardPath } from "./killMutant.ts";
 import type { Scores } from "./mutateUnit.ts";
 
@@ -13,17 +13,15 @@ export function rescoreUnitJob(options: { strykerBin?: string } = {}): JobHandle
     const dir = path.join(nightDir, "stryker");
     mkdirSync(dir, { recursive: true });
     const graveyardFile = graveyardPath(config.target.graveyardFile, unit);
-    const { score } = await runUnit({
-      targetDir,
+    const target = { dir: targetDir, config: config.target };
+    const { score } = await engineFor(config.target).runUnit(target, unit, {
       configPath: path.join(dir, `${unit.name}.after.config.json`),
       // One report per unit: this one replaces the baseline's, whose score is in scores.json.
       reportPath: path.join(dir, `${unit.name}.json`),
-      testCommand: config.target.testCommand,
       concurrency: config.stryker.concurrency,
       mutantTimeoutMs: config.stryker.timeoutMs,
       runTimeoutMs: config.stryker.unitTimeoutMinutes * 60_000,
-      strykerBin: options.strykerBin,
-      source: unit.source,
+      bin: options.strykerBin,
       tests: existsSync(path.join(targetDir, graveyardFile)) ? [...unit.tests, graveyardFile] : unit.tests,
     });
 

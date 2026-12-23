@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { LoadedConfig } from "../config.ts";
 import { graveyardPath } from "../state/hashes.ts";
+import { pyBlocks } from "../tools/pythonTests.ts";
 import { graveyardBlocks } from "../tools/testLint.ts";
 import { runTests } from "../tools/testRunner.ts";
 import { scratchWorktree } from "../workers.ts";
@@ -31,6 +32,11 @@ function failedTests(code: string, output: string): (string | null)[] {
     .split(/\r?\n/)
     .filter((line) => FAILED_LINE.test(line))
     .map((line) => line.replace(/\s*\([\d.]+\s*m?s\)\s*$/, "").trimEnd());
+  const python = pyBlocks(code);
+  if (python.length > 0) {
+    const hit = python.filter((block) => new RegExp(`::${block.fn}\\b`).test(output));
+    return hit.length > 0 ? hit.map((block) => block.name) : [null];
+  }
   const names = graveyardBlocks(code).map((block) => block.name.replace(/\\(.)/g, "$1"));
   const failed = names.filter((name) => lines.some((line) => line.endsWith(name)));
   return failed.length > 0 ? failed : [null];

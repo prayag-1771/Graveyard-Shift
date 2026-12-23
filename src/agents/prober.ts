@@ -17,8 +17,13 @@ When earlier rounds are listed, their cases found no difference or failed: try o
 Reply with one JSON object and nothing else:
 {"imports": ["<import or require line>"], "cases": [{"name": "<short>", "code": "<expression>"}]}`;
 
-export function proberAgent(model: string): OmegaAgent {
-  return agent({ id: "prober", name: "Prober", instructions: INSTRUCTIONS, model, tools: [] });
+const PYTHON_INSTRUCTIONS = INSTRUCTIONS.replace("one JavaScript expression", "one Python expression")
+  .replace("dayjs.duration(-1, 'days').humanize(true). Use no await.", "calc.add(-1, 2). Use no await.")
+  .replace("<import or require line>", "<import line>");
+
+export function proberAgent(model: string, python = false): OmegaAgent {
+  const instructions = python ? PYTHON_INSTRUCTIONS : INSTRUCTIONS;
+  return agent({ id: "prober", name: "Prober", instructions, model, tools: [] });
 }
 
 /** A round that found no witness: its cases, with their results on the original or why it failed. */
