@@ -19,6 +19,8 @@ export function makeProject(unitNames: string[]): string {
   // Which writers and models the repository itself uses must not change what a test does.
   delete config.ladder;
   delete config.witness;
+  delete config.target.lintCommand;
+  delete config.target.lintFixCommand;
   // No test may hold the machine awake.
   config.awake = false;
   config.models = { triage: "google:gemini-3.5-flash", writer: "google:gemini-3.5-flash" };
