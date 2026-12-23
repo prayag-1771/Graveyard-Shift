@@ -259,7 +259,10 @@ test("a put-off review starts over when the graveyard file has moved on", async 
   await git(targetDir, ["add", "."]);
   await git(targetDir, ["commit", "--quiet", "-m", "other"]);
   const again = writerModel();
-  await run({ writerModel: again, reviewerModel: reviewer(reply("approve")) });
+  // The test committed meanwhile does not kill this mutant.
+  let runs = 0;
+  const runMutant = async () => (runs++ === 0 ? ("Survived" as const) : ("Killed" as const));
+  await run({ writerModel: again, reviewerModel: reviewer(reply("approve")), runMutant });
   assert.ok(again.calls > 0);
 });
 

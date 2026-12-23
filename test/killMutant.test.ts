@@ -96,7 +96,7 @@ test("a killable mutant gets a verified test, committed once with its Mutant-Id"
   assert.equal(triage.calls, 1);
   assert.match(JSON.stringify(writer.requests[0]!.messages), /Hint: add two numbers/);
   assert.equal(spent(), 0.002);
-  assert.match(text("night-shift.log"), /killed math ArithmeticOperator at L1 \(test passes 3\/3\)/);
+  assert.match(text("night-shift.log"), /killed math ArithmeticOperator at L1:33 \(test passes 3\/3\)/);
   assert.match(text("night-shift.log"), /no price for writer-model/);
 
   // A rerun after the commit finds it and does nothing.
@@ -191,7 +191,7 @@ test("a SIGKILL during verify resumes at verify, with no second triage and one c
   assert.equal(code, 0);
 
   const log = readFileSync(path.join(nightDir, "night-shift.log"), "utf8");
-  assert.match(log, /picked up again from step 6 of 8 \(verify\) for math ArithmeticOperator at L1/);
+  assert.match(log, /picked up again from step 7 of 9 \(verify\) for math ArithmeticOperator at L1:33/);
   const models = readFileSync(path.join(dir, "models.txt"), "utf8").trim().split("\n");
   assert.equal(models.filter((id) => id === "triage-model").length, 1);
   // The writer's two calls, both before the kill.

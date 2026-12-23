@@ -45,6 +45,15 @@ export interface Score {
   score: number;
 }
 
+/** The unit's tests fail on the original code, so no mutant can be judged and a retry cannot help. */
+export class OwnTestsFailError extends Error {
+  override name = "OwnTestsFailError";
+
+  constructor(test: string) {
+    super(`its own tests fail on this machine: ${test}`);
+  }
+}
+
 export function summarize(mutants: Mutant[]): Score {
   const count = (status: MutantStatus) => mutants.filter((m) => m.status === status).length;
   const killed = count("Killed");

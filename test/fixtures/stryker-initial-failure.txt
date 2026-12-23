@@ -1,0 +1,99 @@
+fsetName
+    √ short (3ms)
+
+    √ long (1ms)
+  CustomPraseFormat
+
+    √ normal (3ms)
+    √ custom (4ms)
+
+  startOf and endOf
+    √ corrects for timezone offset in startOf (4ms)
+
+    √ corrects for timezone offset in endOf (3ms)
+
+    √ preserves locality when tz is called (5ms)
+  UTC timezone
+
+    √ TZ with UTC with Locale (6ms)
+
+    √ TZ with UTC (3ms)
+  Fixed-offset zone across host DST (America/Guadeloupe)
+    √ keeps UTC−4 when converting an instant around host spring DST (2ms)
+
+    √ matches moment for America/Guadeloupe around host spring DST (3ms)
+
+    √ advances the calendar day when adding 1 day across host spring DST (5ms)
+  DST-observing zone across host DST
+
+    √ converts to America/New_York while US is in DST and EU is not (3ms)
+
+    √ converts to Europe/Paris while EU is still on standard time (3ms)
+
+    √ converts to America/New_York while US is still in DST and EU has fallen back (3ms)
+
+    √ converts to Europe/Paris after EU has fallen back (2ms)
+
+    √ converts to Australia/Sydney while southern hemisphere is in DST (3ms)
+
+    √ converts to Europe/Paris while northern hemisphere is on standard time (3ms)
+  DST edge cases vs moment
+
+    × parses the fall-back overlap the same way as moment (45ms)
+    √ keeps the two 01:30 instants distinct when converting (5ms)
+    √ converts through the host fall-back overlap (2ms)
+
+    √ converts 30-minute DST (Australia/Lord_Howe) (5ms)
+    √ converts Europe/London in winter (UTC+0) (4ms)
+
+    √ handles the 30-minute Lord Howe gap and both sides of its overlap (6ms)
+    √ keeps local time when converting a host-local instance (3ms)
+
+    √ diffs elapsed hours and calendar days across target DST (4ms)
+    √ handles quarter-hour and date-line offsets (13ms)
+
+
+
+  ● DST edge cases vs moment › parses the fall-back overlap the same way as moment
+
+    expect(received).toBe(expected) // Object.is equality
+    
+    Expected value to be:
+      "2012-11-04T01:00:00-04:00"
+    Received:
+      "2012-11-04T01:00:00-05:00"
+
+    [0m [90m 29 |[39m
+     [90m 30 |[39m [36mconst[39m matchMoment [33m=[39m (d[33m,[39m m) [33m=>[39m {
+    [31m[1m>[22m[39m[90m 31 |[39m   expect(d[33m.[39mformat())[33m.[39mtoBe(m[33m.[39mformat())
+     [90m 32 |[39m   expect(d[33m.[39mvalueOf())[33m.[39mtoBe(m[33m.[39mvalueOf())
+     [90m 33 |[39m   expect(d[33m.[39mutcOffset())[33m.[39mtoBe(m[33m.[39mutcOffset())
+     [90m 34 |[39m }[0m
+      
+      at matchMoment (test/plugin/timezone.test.js:31:22)
+      at forEach (test/plugin/timezone.test.js:487:7)
+          at Array.forEach (<anonymous>)
+      at Object.<anonymous> (test/plugin/timezone.test.js:485:33)
+
+
+Test Suites: 1 failed, 1 total
+Tests:       1 failed, 53 passed, 54 total
+Snapshots:   0 total
+Time:        7.916s
+Ran all test suites matching /test\\plugin\\timezone.test.js/i.
+
+[91m12:47:21 (5704) ERROR Stryker[39m There were failed tests in the initial test run.
+file:////crew/work/target/node_modules/@stryker-mutator/core/dist/src/process/3-dry-run-executor.js:65
+                    throw new ConfigError('There were failed tests in the initial test run.');
+                          ^
+
+ConfigError: There were failed tests in the initial test run.
+    at DryRunExecutor.validateResultCompleted (file:////crew/work/target/node_modules/@stryker-mutator/core/dist/src/process/3-dry-run-executor.js:65:27)
+    at DryRunExecutor.executeDryRun (file:////crew/work/target/node_modules/@stryker-mutator/core/dist/src/process/3-dry-run-executor.js:100:14)
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at async WorkItem.execute (file:////crew/work/target/node_modules/@stryker-mutator/core/dist/src/concurrent/pool.js:34:28)
+    at async file:////crew/work/target/node_modules/@stryker-mutator/core/dist/src/concurrent/pool.js:71:13 {
+  innerError: undefined
+}
+
+Node.js v24.14.1

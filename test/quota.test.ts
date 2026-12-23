@@ -224,7 +224,7 @@ test("with nothing free triage is skipped, and a mutant no writer kills is dead,
   assert.equal(openLedger(ledgerPath(dir, "dayjs")).mutant(mutantKey(mutant))?.verdict, "dead");
   assert.equal(triage.calls, 1);
   const log = readFileSync(path.join(nightDir, "night-shift.log"), "utf8");
-  assert.match(log, /triage skipped for math ArithmeticOperator at L1: no model free/);
+  assert.match(log, /triage skipped for math ArithmeticOperator at L1:33: no model free/);
 });
 
 test("a rung with no free model is skipped without using an attempt", async (t) => {

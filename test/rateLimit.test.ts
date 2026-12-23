@@ -40,7 +40,7 @@ test("a rate limit defers the job without using an attempt, and is logged once a
   assert.equal(triage.calls, 1);
   assert.equal(writer.calls, 4);
   const log = readFileSync(path.join(nightDirs(), "night-shift.log"), "utf8");
-  assert.match(log, /triage skipped for math ArithmeticOperator at L1: no model free/);
+  assert.match(log, /triage skipped for math ArithmeticOperator at L1:33: no model free/);
   assert.equal(log.match(/writer-model rate-limited, retrying in 1 s/g)?.length, 1);
   assert.doesNotMatch(log, /failed/);
 });

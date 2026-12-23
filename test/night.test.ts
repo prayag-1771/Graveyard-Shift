@@ -35,7 +35,8 @@ function project(t: TestContext, units: string[]): string {
 const ONE_AM = new Date(2026, 11, 23, 1, 0).getTime();
 
 const night = (dir: string, options: Partial<NightOptions>) =>
-  runNight({ config: projectConfig(dir), handlers: {}, prepare: async () => {}, ...options });
+  // Every test with a clock of its own starts at 01:00 or 23:00, well before this end.
+  runNight({ config: projectConfig(dir), handlers: {}, prepare: async () => {}, ...(options.now && { until: "08:30" }), ...options });
 
 const nightDir = (dir: string, date = "2026-12-23") => path.join(dir, "runs", date);
 const logOf = (dir: string, date?: string) => readFileSync(path.join(nightDir(dir, date), "night-shift.log"), "utf8");

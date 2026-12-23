@@ -134,8 +134,9 @@ export function computeMetrics(nightDir: string): Metrics {
   const equivalent = items.filter((item) => item.result?.verdict === "equivalent");
   const withEvidence = equivalent.filter((item) => readEvidence(nightDir, item.idempotencyKey).cases).length;
 
+  // A mutant an earlier test already killed was given to no writer.
   const tried = items.filter(
-    (item) => isKilled(item) || (item.result?.verdict !== "equivalent" && isDead(item)) || item.attempts > 0,
+    (item) => !item.result?.by && (isKilled(item) || (item.result?.verdict !== "equivalent" && isDead(item)) || item.attempts > 0),
   );
   const rate = (chosen: WorkQueueItem[]): Rate => {
     const first = chosen.filter((item) => isKilled(item) && item.attempts === 0).length;

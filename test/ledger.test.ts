@@ -215,6 +215,7 @@ async function incremental(t: TestContext) {
       handlers,
       prepare: async () => {},
       now: () => from + (Date.now() - started),
+      until: "08:30",
       retryMs: 1,
       ...options,
     });

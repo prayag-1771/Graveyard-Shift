@@ -35,7 +35,7 @@ import { restoreLeftovers } from "./tools/mutantPatch.ts";
 import { readEvidence } from "./tools/probe.ts";
 import { createTracing } from "./tracing.ts";
 import { prioritize, rankBySonar, SonarClient, type FileMeasures, type Priority } from "./tools/sonar.ts";
-import { installStep, mutantKey, type Mutant, type Score } from "./engines/engine.ts";
+import { installStep, mutantKey, OwnTestsFailError, type Mutant, type Score } from "./engines/engine.ts";
 import { engineFor } from "./engines/select.ts";
 import { buildTestCommand } from "./tools/testRunner.ts";
 import {
@@ -534,10 +534,12 @@ async function runJob(
   let result: JsonObject | void = undefined;
   let failure: string | undefined;
   let deferred: DeferredError | undefined;
+  let final = false;
   try {
     result = await handler(item, context);
   } catch (error) {
     if (error instanceof DeferredError) deferred = error;
+    final = error instanceof OwnTestsFailError;
     failure = error instanceof Error ? error.message : String(error);
   } finally {
     stopHeartbeat();
@@ -563,7 +565,13 @@ async function runJob(
         log.log("system", deferred.message, { key: item.idempotencyKey });
       }
     } else {
-      const failed = queue.fail(leaseId, failure, { retryInMs: options.retryMs ?? RETRY_MS });
+      let failed = queue.fail(leaseId, failure, final ? {} : { retryInMs: options.retryMs ?? RETRY_MS });
+      // No retry is left to it: the queue dead-letters only a job whose attempts are used up.
+      while (final && failed.state === "queued") {
+        const again = queue.lease("night-worker", { idempotencyKey: item.idempotencyKey });
+        if (!again) break;
+        failed = queue.fail(again.leaseId, failure);
+      }
       const next = failed.state === "dead" ? "gave up, needs you" : "will retry";
       log.log(agent, `failed ${label} (${next}): ${failure}`, {
         key: item.idempotencyKey,

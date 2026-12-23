@@ -94,6 +94,8 @@ test("a writer that rewrites the file without an earlier test still gets its tes
   writeFileSync(file, `${old}\n`);
   await git(targetDir, ["add", "."]);
   await git(targetDir, ["commit", "--quiet", "-m", "an earlier night"]);
+  // Merged since, so the unit was scanned with it.
+  await git(targetDir, ["update-ref", "refs/remotes/origin/dev", "HEAD"]);
   const nightDir = path.join(dir, "runs", "2026-12-23");
   const queue = openQueue(nightDir);
   const config = projectConfig(dir);

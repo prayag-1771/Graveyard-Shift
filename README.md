@@ -115,7 +115,7 @@ The log then says what it found. These lines are from the first real night, whic
 ```
 
 A job killed after its witness or verify step was checkpointed logs
-`picked up again from step <n> of 8 (<step>) for <mutant>` and goes on from there.
+`picked up again from step <n> of 9 (<step>) for <mutant>` and goes on from there.
 
 Finished steps are not run again, and no test is committed twice: each commit carries a `Mutant-Id:`
 trailer, and the crew checks for it before it commits. The whole log of that night is in

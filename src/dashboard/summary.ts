@@ -70,7 +70,8 @@ function parse(text: string): Event[] {
   });
 }
 
-const LABEL = "(.+? at L\\d+)";
+// Nights from before the column was added have none.
+const LABEL = "(.+? at L\\d+(?::\\d+)?)";
 const PATTERNS = {
   killed: new RegExp(`^killed ${LABEL} \\(test passes`),
   equivalent: new RegExp(`^equivalent ${LABEL}: `),
@@ -197,6 +198,10 @@ export function summarize(
     } else if ((match = PATTERNS.killed.exec(message))) {
       if (verdict("killed", match[1]!, event)) {
         killsOverTime.push({ time, total: killsOverTime.length + 1, label: match[1]! });
+      }
+    } else if (message.startsWith("already killed by tonight's tests: ") && typeof detail?.label === "string") {
+      if (verdict("killed", detail.label, event)) {
+        killsOverTime.push({ time, total: killsOverTime.length + 1, label: detail.label });
       }
     } else if ((match = PATTERNS.equivalent.exec(message))) {
       verdict("equivalent", match[1]!, event);

@@ -104,7 +104,9 @@ export function jobLabel(item: WorkQueueItem): string {
   const { name } = unitOf(item);
   if (item.kind !== "kill-mutant") return `${item.kind} ${name}`;
   const mutant = mutantOf(item);
-  return `${name} ${mutant.mutatorName} at L${mutant.location.start.line}`;
+  const { line, column } = mutant.location.start;
+  // The column too: one line can hold several mutants with the same mutator.
+  return `${name} ${mutant.mutatorName} at L${line}:${column}`;
 }
 
 /** The pid recorded in a held lease's fence. */

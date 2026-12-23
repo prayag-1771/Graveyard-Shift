@@ -39,7 +39,7 @@ async function call(dir: string, ...argv: string[]) {
 }
 
 const night = (dir: string, options: Partial<NightOptions>) =>
-  runNight({ config: projectConfig(dir), handlers: {}, prepare: async () => {}, now: () => ONE_AM, ...options });
+  runNight({ config: projectConfig(dir), handlers: {}, prepare: async () => {}, now: () => ONE_AM, until: "08:30", ...options });
 
 const nightState = (dir: string, name: string) =>
   JSON.parse(readFileSync(path.join(dir, "runs", name, "night.json"), "utf8"));

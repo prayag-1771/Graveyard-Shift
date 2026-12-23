@@ -1,5 +1,5 @@
 // The git operations the crew needs. File paths are relative to the repository root.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { runCommand } from "./exec.ts";
 
@@ -52,6 +52,43 @@ export async function status(repo: string): Promise<StatusEntry[]> {
 export async function changedPaths(repo: string): Promise<string[]> {
   const entries = await status(repo);
   return [...new Set(entries.flatMap((e) => (e.origPath === undefined ? [e.path] : [e.path, e.origPath])))];
+}
+
+/** Deletes a file, a link or a folder. A link is removed itself; what it points to is never entered. */
+function removePath(full: string): void {
+  const stat = lstatSync(full, { throwIfNoEntry: false });
+  if (!stat) return;
+  if (!stat.isDirectory()) return unlinkSync(full);
+  for (const name of readdirSync(full)) removePath(path.join(full, name));
+  rmdirSync(full);
+}
+
+/**
+ * Deletes untracked paths inside the repository, each from the topmost folder or link that is all
+ * new. The `keep` files and their folders stay. Returns what was removed.
+ */
+export async function removeUntracked(repo: string, files: string[], keep: Iterable<string>): Promise<string[]> {
+  const kept = [...keep];
+  const removed = new Set<string>();
+  for (const file of files) {
+    const parts = file.replace(/\/$/, "").split("/");
+    if (path.isAbsolute(file) || parts.some((part) => part === ".." || part.toLowerCase() === ".git")) continue;
+    for (let length = 1; length <= parts.length; length++) {
+      const prefix = parts.slice(0, length).join("/");
+      if (removed.has(prefix)) break;
+      const full = path.join(repo, prefix);
+      const stat = lstatSync(full, { throwIfNoEntry: false });
+      if (!stat) break;
+      if (!stat.isSymbolicLink() && length < parts.length) {
+        if (kept.some((other) => other.startsWith(`${prefix}/`))) continue;
+        if ((await git(repo, ["ls-files", "--", prefix])) !== "") continue;
+      }
+      removePath(full);
+      removed.add(prefix);
+      break;
+    }
+  }
+  return [...removed];
 }
 
 /** Restores a file to HEAD, or deletes it when HEAD does not have it. */

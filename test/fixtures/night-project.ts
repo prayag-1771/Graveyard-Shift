@@ -24,6 +24,10 @@ export function makeProject(unitNames: string[]): string {
   config.models = { triage: "google:gemini-3.5-flash", writer: "google:gemini-3.5-flash" };
   // Nor must the free space of the machine that runs the tests.
   config.disk = { minFreeMb: 2, stopFreeMb: 1 };
+  // Nor the time of day: a night takes no new jobs 45 minutes before `until`, so it is always far
+  // ahead of the real clock. A test with a clock of its own passes its own `until`.
+  const later = new Date(Date.now() + 6 * 60 * 60_000);
+  config.until = `${String(later.getHours()).padStart(2, "0")}:${String(later.getMinutes()).padStart(2, "0")}`;
   writeFileSync(path.join(dir, "graveyard.config.json"), JSON.stringify(config));
   return dir;
 }

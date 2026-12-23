@@ -1,4 +1,4 @@
-// Job: the eight-step workflow that writes, verifies and commits a test for one mutant. SPEC.md section 7.
+// Job: the nine-step workflow that writes, verifies and commits a test for one mutant. SPEC.md section 7.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -31,7 +31,9 @@ import { DEFAULT_WORKERS, modelList, WITNESS_DEFAULTS, type Rung, type UnitConfi
 import { moneySpent, readJson, writeJson, type JobHandler, type NightContext } from "../night.ts";
 import { jobLabel, mutantOf, unitOf } from "../queue.ts";
 import { graveyardPath } from "../state/hashes.ts";
-import { changedPaths, commitFile, findCommitByTrailer, git, resetFile } from "../tools/git.ts";
+import { failedTests } from "../eval/flakeSweep.ts";
+import { changedPaths, commitFile, findCommitByTrailer, git, removeUntracked, resetFile, status } from "../tools/git.ts";
+import { applyMutant, restoreMutant } from "../tools/mutantPatch.ts";
 import { readEvidence, runProbe, writeEvidence, type Witness } from "../tools/probe.ts";
 import { commandLine, mutantKey, type Mutant } from "../engines/engine.ts";
 import { pythonOf } from "../engines/mutmut.ts";
@@ -40,9 +42,9 @@ import type { runSingleMutant } from "../engines/stryker.ts";
 import { pyBlocks, pyParses } from "../tools/pythonTests.ts";
 import { parses, putBack } from "../tools/graveyardFile.ts";
 import { lintAddedTests } from "../tools/testLint.ts";
-import { runUnderEnvs } from "../tools/testRunner.ts";
+import { runTests, runUnderEnvs } from "../tools/testRunner.ts";
 
-export const STEPS = ["input", "context", "witness", "triage", "write", "verify", "review", "commit"] as const;
+export const STEPS = ["input", "context", "witness", "triage", "recheck", "write", "verify", "review", "commit"] as const;
 
 const SOURCE_CONTEXT_LINES = 25;
 const TEST_HEAD_LINES = 80;
@@ -73,7 +75,8 @@ export interface Failure {
 }
 
 type Verdict =
-  | { skipped: true; reason: string }
+  /** `by` names the committed tests that already kill the mutant. */
+  | { skipped: true; reason: string; by?: string[] }
   | { skipped: false; ok: false; reason: string; testCode: string }
   /** `note` goes into the commit body. */
   | { skipped: false; ok: true; testName: string; bug: string; testCode: string; note?: string; commit?: string };
@@ -147,6 +150,8 @@ export function writerTask(
       "- It must pass on the current code and fail on the mutated line.",
       "- Assert on behaviour (return values, thrown errors), not on implementation details.",
       "- Match the style and imports of the existing test file.",
+      "- To run the mutated code, copy what you need to a folder in the system temp folder, outside the repo, and delete it afterwards. Leave nothing in the repo but the graveyard file.",
+      "- If you find that no test can catch this mutant, say why in your answer and add no test.",
     ].join("\n"),
   ];
   return parts.join("\n\n");
@@ -157,6 +162,21 @@ export function testNames(code: string): string[] {
   const python = pyBlocks(code).map((block) => block.name);
   if (python.length > 0) return python;
   return [...code.matchAll(/\b(?:test|it)\(\s*(['"`])(graveyard: (?:\\.|(?!\1|\\).)*)\1/g)].map((match) => match[2]!);
+}
+
+/** Whether tonight's branch has commits to the file that the base branch does not. */
+async function committedSince(repo: string, baseBranch: string, file: string): Promise<boolean> {
+  if ((await git(repo, ["for-each-ref", "--format=%(refname)", `refs/remotes/origin/${baseBranch}`])) === "") return false;
+  return (await git(repo, ["log", "--format=%H", `origin/${baseBranch}..HEAD`, "--", file])) !== "";
+}
+
+/** The committed tests the recheck step found to kill the mutant, when it did. */
+function killedBy(content: string): string[] | undefined {
+  try {
+    return (JSON.parse(content) as { alreadyKilledBy?: string[] }).alreadyKilledBy;
+  } catch {
+    return undefined;
+  }
 }
 
 async function committedText(repo: string, file: string, ref = "HEAD"): Promise<string> {
@@ -295,15 +315,15 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
 
     const describe = () => mutantContext(targetDir, unit, mutant, graveyardFile, testCommand);
 
-    /** Looks for an input that tells the mutant from the original. It is off without a prober. */
-    const search = async () => {
-      writeEvidence(nightDir, key);
-      if (!options.proberModel && config.models.prober === undefined) return { found: false };
-      const { rounds, timeoutMs } = config.witness ?? WITNESS_DEFAULTS;
-      const history: ProbeRound[] = [];
-      let compared = 0;
-      for (let round = 1; round <= rounds; round++) {
-        const question = proberQuestion(describe(), history);
+    const witnessSettings = config.witness ?? WITNESS_DEFAULTS;
+    const probing = options.proberModel !== undefined || config.models.prober !== undefined;
+    const history: ProbeRound[] = [];
+
+    /** One round of probe cases. False when there is no point in another: a witness, or no model. */
+    const probeRound = async (triageSays?: string): Promise<boolean> => {
+        const { timeoutMs } = witnessSettings;
+        const aim = triageSays && `Triage calls this mutant equivalent: ${triageSays} Aim the cases at what it says the mutant changes.`;
+        const question = proberQuestion({ ...describe(), ...(aim && { triage: aim }) }, history);
         const reply = await onModels("prober", namesFor("prober"), async (model, spendBudget) => {
           // Spend is counted in generate(), so calls must not stream.
           const runtime = new OmegaRuntime({ ...traced, providers: registryOf(model), spendBudget, streaming: "off" });
@@ -311,14 +331,14 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
         });
         if (reply === undefined) {
           log.log("hunter", `witness search skipped for ${label}: no model free`, { key });
-          break;
+          return false;
         }
         let probes: ReturnType<typeof parseProbes>;
         try {
           probes = parseProbes(reply);
         } catch (error) {
           history.push({ cases: [], error: (error as Error).message });
-          continue;
+          return true;
         }
         const env = verifyEnv[0]!;
         const where = { targetDir, nightDir, worker: context.worker };
@@ -327,18 +347,43 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
         signal?.throwIfAborted();
         if ("error" in outcome) {
           history.push({ cases: probes.cases, error: outcome.error });
-          continue;
+          return true;
         }
-        compared += probes.cases.length;
+        const compared = (readEvidence(nightDir, key).cases ?? 0) + probes.cases.length;
         if (outcome.witness) {
           writeEvidence(nightDir, key, { witness: outcome.witness, cases: compared });
           log.log("hunter", `witness for ${label}: ${outcome.witness.case}`, { key, witness: outcome.witness });
-          return { found: true };
+          return false;
         }
         history.push({ cases: probes.cases, results: outcome.results });
+        writeEvidence(nightDir, key, { cases: compared });
+        return true;
+    };
+
+    /** Looks for an input that tells the mutant from the original. It is off without a prober. */
+    const search = async () => {
+      writeEvidence(nightDir, key);
+      history.length = 0;
+      for (let round = 1; probing && round <= witnessSettings.rounds; round++) {
+        if (!(await probeRound())) break;
       }
-      if (compared > 0) writeEvidence(nightDir, key, { cases: compared });
-      return { found: false };
+      return { found: readEvidence(nightDir, key).witness !== undefined };
+    };
+
+    const witnessed = () => JSON.stringify({ verdict: "killable", reason: "a probe case tells them apart", hint: "" });
+
+    /** Triage's answer, unless it says equivalent on too little evidence: then a test is tried. */
+    const weigh = async (reply: string): Promise<string> => {
+      const decision = parseTriage(reply);
+      if (decision.verdict !== "equivalent" || !probing) return reply;
+      const enough = () => (readEvidence(nightDir, key).cases ?? 0) >= witnessSettings.minCases;
+      if (!enough()) await probeRound(decision.reason);
+      if (readEvidence(nightDir, key).witness) return witnessed();
+      if (enough()) return reply;
+      const cases = readEvidence(nightDir, key).cases ?? 0;
+      log.log("triage", `not enough evidence for equivalent (${cases} probe cases); trying to write a test`, { key, label });
+      const hint = `Triage called this mutant equivalent, without enough evidence: ${decision.reason}`;
+      return JSON.stringify({ verdict: "killable", reason: "not enough evidence for equivalent", hint });
     };
 
     const noDifference = (cases: number) => `${cases} probe cases found no difference`;
@@ -346,7 +391,7 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
     /** The first free model's answer. With none free it is skipped: it saves work, it is not a gate. */
     const decide = async (): Promise<string> => {
       const { witness, cases } = readEvidence(nightDir, key);
-      if (witness) return JSON.stringify({ verdict: "killable", reason: "a probe case tells them apart", hint: "" });
+      if (witness) return witnessed();
       const names = namesFor("triage");
       for (const name of names.filter(free)) {
         const question = JSON.stringify({ ...describe(), ...(cases && { probe: noDifference(cases) }) });
@@ -361,7 +406,7 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
                 const runtime = new OmegaRuntime({ ...traced, providers: registryOf(model), spendBudget, streaming: "off" });
                 return String((await runtime.run(triageAgent(model.id).spec, { input: question, sessionId })).content);
               });
-        if (reply !== undefined) return reply;
+        if (reply !== undefined) return weigh(reply);
       }
       // Once its allowance is gone, tirion is as good as not in the list.
       if (names.includes("tirion") && !quota.isUsedUp("tirion")) {
@@ -375,7 +420,73 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
     const roleOf = (rung: Rung): Role => (rung === "omega:writerStrong" ? "writerStrong" : "writer");
     const rungModels = (rung: Rung) => (rung === "tirion" ? ["tirion"] : namesFor(roleOf(rung)));
 
+    /** Runs Stryker (or mutmut) on this mutant alone, with only the graveyard file. */
+    const runAlone = async () => {
+      const dir = path.join(nightDir, "stryker");
+      mkdirSync(dir, { recursive: true });
+      // One report per unit is kept, the last. A worker writes its own first: the supervisor may
+      // be scanning the unit again at the same time.
+      const report = path.join(dir, `${unit.name}.json`);
+      const reportPath = context.worker === undefined ? report : path.join(dir, `mutant-${hash}.report.json`);
+      const engine = engineFor(config.target);
+      const runOne: typeof runSingleMutant =
+        options.runMutant ??
+        (({ strykerBin: bin, ...opts }) =>
+          engine.runOne({ dir: targetDir, config: config.target }, unit, opts.mutant, opts.graveyardFile, { ...opts, bin }));
+      const status = await runOne({
+        targetDir,
+        configPath: path.join(dir, `mutant-${hash}.config.json`),
+        reportPath,
+        testCommand,
+        // The workers verify side by side, so they share the cores.
+        concurrency: Math.max(1, Math.floor(config.stryker.concurrency / (config.workers ?? DEFAULT_WORKERS))),
+        mutantTimeoutMs: config.stryker.timeoutMs,
+        runTimeoutMs: config.stryker.unitTimeoutMinutes * 60_000,
+        mutant,
+        graveyardFile,
+      });
+      if (reportPath !== report && existsSync(reportPath)) renameSync(reportPath, report);
+      return { status, reporter: engine.name === "mutmut" ? "mutmut" : "Stryker" };
+    };
+
+    /** The committed tests that fail on the mutant; all of them when the output does not say. */
+    const killers = async (): Promise<string[]> => {
+      const code = readText(path.join(targetDir, graveyardFile));
+      await applyMutant(targetDir, nightDir, mutant, key, context.worker);
+      try {
+        // Python would take a cached .pyc for the patched source.
+        const fresh = { PYTHONDONTWRITEBYTECODE: "1", PYTHONPYCACHEPREFIX: path.resolve(nightDir, "pycache", hash) };
+        const env = { ...verifyEnv[0], ...(graveyardFile.endsWith(".py") && fresh) };
+        const run = await runTests({ cwd: targetDir, testCommand, tests: [graveyardFile], env, timeoutMs: TEST_TIMEOUT_MS });
+        const failed = failedTests(code, run.output).filter((name) => name !== null);
+        return failed.length > 0 ? failed : testNames(code);
+      } finally {
+        await restoreMutant(targetDir, nightDir, context.worker);
+      }
+    };
+
+    /** Step 3a: a test committed since the unit was scanned may already kill the mutant. */
+    const recheck = async (args: JsonObject) => {
+      const decision = parseTriage(String(args.content));
+      const passed = JSON.stringify(decision);
+      if (decision.verdict === "equivalent") return passed;
+      await resetFile(targetDir, graveyardFile);
+      if (!(await committedSince(targetDir, config.target.baseBranch, graveyardFile))) return passed;
+      try {
+        const { status } = await runAlone();
+        signal?.throwIfAborted();
+        return status === "Killed" ? JSON.stringify({ alreadyKilledBy: await killers() }) : passed;
+      } catch (error) {
+        signal?.throwIfAborted();
+        // The check only saves work: without it the writer gets the mutant.
+        log.log("hunter", `could not check ${label} against tonight's tests: ${(error as Error).message}`, { key });
+        return passed;
+      }
+    };
+
     const write = async (args: JsonObject) => {
+      const by = killedBy(String(args.content));
+      if (by) return { skipped: true, reason: "already killed", by };
       const decision = parseTriage(String(args.content));
       if (decision.verdict === "equivalent") return { skipped: true, reason: decision.reason };
       const request: WriteRequest = {
@@ -404,34 +515,44 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
             ? await onTirion("writer", all, async () => {
                 const run = await tirionWriter(request, config, tirionOptions);
                 log.log("hunter", `tirion ${run.status} for ${label}`, { key, finalText: run.finalText, usage: run.usage });
-                return true;
+                return run.finalText;
               })
-            : await onModels(roleOf(rung), names, async (model, spendBudget) => {
-                await omegaWriter(request, model, spendBudget, { trace: context.trace, sessionId });
-                return true;
-              });
-        if (written) return { skipped: false, reason: decision.reason };
+            : await onModels(roleOf(rung), names, (model, spendBudget) =>
+                omegaWriter(request, model, spendBudget, { trace: context.trace, sessionId }),
+              );
+        if (written !== undefined) return { skipped: false, reason: decision.reason, answer: written };
       }
       deferral = quota.deferral(all);
       throw deferral;
     };
 
     const verify = async (args: JsonObject): Promise<Verdict> => {
-      const written = args.content as unknown as { skipped: boolean; reason: string };
-      if (written.skipped) return { skipped: true, reason: written.reason };
+      const written = args.content as unknown as { skipped: boolean; reason: string; by?: string[]; answer?: string };
+      if (written.skipped) return { skipped: true, reason: written.reason, ...(written.by && { by: written.by }) };
       const file = path.join(targetDir, graveyardFile);
       let testCode = readText(file);
       const fail = (reason: string): Verdict => ({ skipped: false, ok: false, reason, testCode });
 
       // Stryker's own leftovers are not the writer's work.
-      const changed = (await changedPaths(targetDir)).filter((p) => p !== graveyardFile && !p.startsWith(".stryker-tmp/"));
+      const theirs = (p: string) => p !== graveyardFile && !p.startsWith(".stryker-tmp/");
+      // New untracked paths are a writer's scratch copies. Removed first, so that no link is
+      // left for the restoring below to write through.
+      const untracked = (await status(targetDir)).filter((e) => e.index === "?" && theirs(e.path) && !graveyardFiles.has(e.path));
+      const removed = await removeUntracked(targetDir, untracked.map((e) => e.path), graveyardFiles);
+      if (removed.length > 0) {
+        log.log("hunter", `removed ${removed.length} scratch path(s) the writer left`, { key, label, paths: removed });
+      }
+      const changed = (await changedPaths(targetDir)).filter(theirs);
       for (const other of changed) await resetFile(targetDir, other);
       // Another unit's graveyard file is allowed to differ, but nothing unverified is kept.
       const touched = changed.filter((p) => !graveyardFiles.has(p));
       if (touched.length > 0) return fail(`writer touched ${touched.join(", ")}`);
 
       const before = await committedText(targetDir, graveyardFile);
-      if (testCode === "" || testCode === before) return fail("writer added no test");
+      if (testCode === "" || testCode === before) {
+        const answer = (written.answer ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
+        return fail(answer ? `writer added no test: ${answer}` : "writer added no test");
+      }
       const restored = putBack(before, testCode);
       if (restored.dropped.length > 0) {
         const scratch = path.join(nightDir, `parse-${hash}`);
@@ -463,34 +584,10 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       const lint = lintAddedTests(before, testCode, { existingTest, clockNames: [config.target.name, "moment"] });
       if (lint !== undefined) return fail(lint);
 
-      const dir = path.join(nightDir, "stryker");
-      mkdirSync(dir, { recursive: true });
-      // One report per unit is kept, the last. A worker writes its own first: the supervisor may
-      // be scanning the unit again at the same time.
-      const report = path.join(dir, `${unit.name}.json`);
-      const reportPath = context.worker === undefined ? report : path.join(dir, `mutant-${hash}.report.json`);
-      const engine = engineFor(config.target);
-      const runOne: typeof runSingleMutant =
-        options.runMutant ??
-        (({ strykerBin: bin, ...opts }) =>
-          engine.runOne({ dir: targetDir, config: config.target }, unit, opts.mutant, opts.graveyardFile, { ...opts, bin }));
-      const status = await runOne({
-        targetDir,
-        configPath: path.join(dir, `mutant-${hash}.config.json`),
-        reportPath,
-        testCommand,
-        // The workers verify side by side, so they share the cores.
-        concurrency: Math.max(1, Math.floor(config.stryker.concurrency / (config.workers ?? DEFAULT_WORKERS))),
-        mutantTimeoutMs: config.stryker.timeoutMs,
-        runTimeoutMs: config.stryker.unitTimeoutMinutes * 60_000,
-        mutant,
-        graveyardFile,
-      });
-      if (reportPath !== report && existsSync(reportPath)) renameSync(reportPath, report);
+      const { status: judged, reporter } = await runAlone();
       mkdirSync(path.dirname(verifiedFile), { recursive: true });
       writeJson(verifiedFile, { base: keyHash(before) });
-      const reporter = engine.name === "mutmut" ? "mutmut" : "Stryker";
-      if (status !== "Killed") return fail(`${reporter} reports the mutant as ${status ?? "not found"}, not Killed`);
+      if (judged !== "Killed") return fail(`${reporter} reports the mutant as ${judged ?? "not found"}, not Killed`);
 
       const testName = names.find((name) => !testNames(before).includes(name)) ?? "";
       const described = testName.replace(/^graveyard: \S+ at L\d+\s*/, "");
@@ -622,6 +719,7 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
         mutant.status === "NoCoverage"
           ? step("triage", async () => JSON.stringify({ verdict: "killable", reason: "no test covers it", hint: "" }))
           : step("triage", decide),
+        step("recheck", recheck),
         step("write", write),
         step("verify", verify),
         step("review", review),
@@ -645,7 +743,7 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       onEvent: (event) => {
         // Only completed steps: a failed run's last checkpoint must not replace the one to resume from.
         if (event.kind === "workflow.checkpointed" && event.checkpoint?.phase === "after_superstep") {
-          writeJson(checkpointFile, event.checkpoint);
+          writeJson(checkpointFile, { ...event.checkpoint, steps: STEPS });
           // A whole step got through, so the outages before it were not in a row with later ones.
           clearOutages(nightDir, key);
           noteStep(event.checkpoint.nextNodeIds[0]);
@@ -658,10 +756,10 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       sessionId,
       ...(signal && { drain: signal }),
     };
-    const saved = readJson<AgentWorkflowCheckpoint>(checkpointFile);
-    // A checkpoint with nothing left to run belongs to an attempt that is over. One from before
-    // the witness step is of another graph; starting over repeats only what is safe to repeat.
-    const current = saved?.completedNodeIds.includes("witness") || saved?.nextNodeIds[0] === "witness";
+    const saved = readJson<AgentWorkflowCheckpoint & { steps?: string[] }>(checkpointFile);
+    // A checkpoint with nothing left to run belongs to an attempt that is over. One of other steps
+    // is of another graph; starting over repeats only what is safe to repeat.
+    const current = saved?.steps?.join() === STEPS.join();
     let resumable = saved && saved.nextNodeIds.length > 0 && current ? saved : undefined;
     // A verified test is the whole file: if another test was committed to it since, start over.
     if (resumable && ["review", "commit"].includes(resumable.nextNodeIds[0]!)) {
@@ -713,6 +811,12 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       throw failure;
     }
 
+    if (result.skipped && result.by) {
+      rmSync(checkpointFile, { force: true });
+      const by = result.by.join(", ");
+      log.log("hunter", `already killed by tonight's tests: ${by}`, { key, label, by: result.by });
+      return { verdict: "killed", by: result.by, testName: by, bug: "already killed by tonight's tests" };
+    }
     if (result.skipped) {
       rmSync(checkpointFile, { force: true });
       const { cases } = readEvidence(nightDir, key);

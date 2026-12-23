@@ -139,6 +139,7 @@ test("a night ranks its units with Sonar and keeps the measures for the report",
     config,
     fetch,
     now: () => now,
+    until: "08:30",
     prepare: async () => {},
     handlers: { "mutate-unit": async (item: { payload: any }) => void ran.push(item.payload.unit.name) },
   };

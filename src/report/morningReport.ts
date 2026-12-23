@@ -186,7 +186,7 @@ function blocks(nightDir: string, config: LoadedConfig, night: string): Block[] 
     measured.length === 0
       ? "not measured"
       : `${combined(measured.map((n) => scores[n]!.baseline)).toFixed(1)}% -> ${combined(measured.map((n) => after(n)!)).toFixed(1)}%`;
-  const tests = new Set(killed.map((item) => item.result!.commit)).size;
+  const tests = new Set(killed.flatMap((item) => (item.result!.commit ? [item.result!.commit] : []))).size;
   const pr = outcome?.pr;
 
   const result: Block[] = [
@@ -248,7 +248,7 @@ function blocks(nightDir: string, config: LoadedConfig, night: string): Block[] 
       .filter((item) => unitOf(item).name === name)
       .sort((a, b) => mutantOf(a).location.start.line - mutantOf(b).location.start.line)
       .map((item) => [
-        String(mutantOf(item).location.start.line),
+        `${mutantOf(item).location.start.line}:${mutantOf(item).location.start.column}`,
         mutantOf(item).mutatorName,
         String(item.result!.bug ?? `see commit ${item.result!.commit}`),
         String(item.result!.testName ?? ""),
@@ -428,7 +428,7 @@ export function writeFleetReport(
     return {
       name: section.name,
       killed: killed.length,
-      tests: new Set(killed.map((item) => item.result!.commit)).size,
+      tests: new Set(killed.flatMap((item) => (item.result!.commit ? [item.result!.commit] : []))).size,
       spent: moneySpent(section.dir),
       cells: [
         section.problem ? "failed" : "ran",

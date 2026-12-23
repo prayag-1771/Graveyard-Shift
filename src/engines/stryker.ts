@@ -5,6 +5,7 @@ import { runCommand } from "../tools/exec.ts";
 import {
   commandLine,
   installStep,
+  OwnTestsFailError,
   patchMutant,
   summarize,
   type MutationEngine,
@@ -111,7 +112,18 @@ function removeSandboxes(targetDir: string): void {
   }
 }
 
-async function execute(options: StrykerRunOptions): Promise<Mutant[]> {
+/** The first failing test a test runner names: Jest, node:test or Vitest, pytest, then Mocha. */
+export function firstFailingTest(output: string): string {
+  const text = output.replace(/\x1b\[[\d;]*m/g, "").replaceAll("\r", "");
+  const patterns = [/^\s*● (?!Console$)(.+?)\s*$/m, /^\s*[✖✕×] (.+?)(?: \([\d.]+ ?m?s\))?\s*$/m, /^FAILED (\S+)/m, /^\s*1\) (.+?)\s*$/m];
+  for (const pattern of patterns) {
+    const found = pattern.exec(text)?.[1];
+    if (found) return found;
+  }
+  return "(the output names none)";
+}
+
+async function execute(options: StrykerRunOptions, wholeUnit = false): Promise<Mutant[]> {
   const bin =
     options.strykerBin ?? path.join(options.targetDir, "node_modules", "@stryker-mutator", "core", "bin", "stryker.js");
   if (!existsSync(bin)) throw new Error(`Stryker is not installed: ${bin} does not exist`);
@@ -120,11 +132,13 @@ async function execute(options: StrykerRunOptions): Promise<Mutant[]> {
   const result = await runCommand(process.execPath, [path.resolve(bin), "run", path.resolve(options.configPath)], {
     cwd: options.targetDir,
     timeoutMs: options.runTimeoutMs,
-    maxOutputChars: 4000,
   }).finally(() => removeSandboxes(options.targetDir));
   if (result.timedOut) throw new Error(`Stryker timed out after ${options.runTimeoutMs} ms`);
   if (result.exitCode !== 0 || !existsSync(options.reportPath)) {
-    throw new Error(`Stryker failed (exit ${result.exitCode}):\n${result.output}`);
+    if (wholeUnit && result.output.includes("There were failed tests in the initial test run")) {
+      throw new OwnTestsFailError(firstFailingTest(result.output));
+    }
+    throw new Error(`Stryker failed (exit ${result.exitCode}):\n${result.output.slice(-4000)}`);
   }
   return parseReport(readFileSync(options.reportPath, "utf8"));
 }
@@ -134,7 +148,7 @@ export async function runUnit(
   options: StrykerRunOptions & { source: string; tests: string[] },
 ): Promise<{ mutants: Mutant[]; score: Score }> {
   writeStrykerConfig(options, toSlashes(options.source), options.tests);
-  const mutants = await execute(options);
+  const mutants = await execute(options, true);
   return { mutants, score: summarize(mutants) };
 }
 

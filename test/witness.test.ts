@@ -154,7 +154,7 @@ test("a witness skips triage and goes to the writer", async (t) => {
     cases: 1,
   });
   assert.match(writes.asked()[0]!, /on `add\(2, 3\)` the original gives `5`, the mutant gives `-1`/);
-  assert.match(log(), /witness for math ArithmeticOperator at L1: add\(2, 3\)/);
+  assert.match(log(), /witness for math ArithmeticOperator at L1:43: add\(2, 3\)/);
   assert.deepEqual(spent, [0.002]);
   const agents = events.filter((e) => e.kind === "run.started").map((e) => (e.data as { agentId: string }).agentId);
   assert.deepEqual(agents, ["prober", "writer"]);
@@ -169,7 +169,7 @@ test("with no difference after the rounds, triage hears the count and the ledger
   const { dir, config } = await setup(t);
   const file = path.join(dir, "graveyard.config.json");
   const raw = JSON.parse(readFileSync(file, "utf8"));
-  writeFileSync(file, JSON.stringify({ ...raw, models: { ...config.models, prober: "test:prober" } }));
+  writeFileSync(file, JSON.stringify({ ...raw, models: { ...config.models, prober: "test:prober" }, witness: { minCases: 3 } }));
   const prober = model("prober-model", probes());
   const triage = model("triage-model", triageReply("equivalent"));
   const job = killMutantJob({ proberModel: prober, triageModel: triage });
@@ -195,7 +195,7 @@ test("with no difference after the rounds, triage hears the count and the ledger
 
 test("a probe that fails on the original code is a round without a witness", async (t) => {
   const { config, nightDir, run, source } = await setup(t);
-  config.witness = { rounds: 3, timeoutMs: 3000 };
+  config.witness = { rounds: 3, timeoutMs: 3000, minCases: 10 };
   const original = source();
   const prober = model(
     "prober-model",
@@ -247,7 +247,7 @@ test("the prober is an optional role, and the witness limits have defaults", () 
   assert.equal(validateConfig(raw).models.prober, undefined);
   raw.models.prober = ["a:b", "c:d"];
   assert.deepEqual(validateConfig(raw).models.prober, ["a:b", "c:d"]);
-  assert.deepEqual(validateConfig({ ...raw, witness: {} }).witness, { rounds: 3, timeoutMs: 120_000 });
+  assert.deepEqual(validateConfig({ ...raw, witness: {} }).witness, { rounds: 3, timeoutMs: 120_000, minCases: 10 });
   assert.throws(() => validateConfig({ ...raw, witness: { rounds: 0 } }), /witness\.rounds/);
   assert.throws(() => validateConfig({ ...raw, witness: { timeoutMs: 1.5 } }), /witness\.timeoutMs/);
   raw.models.prober = ["tirion"];

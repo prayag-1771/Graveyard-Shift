@@ -85,9 +85,11 @@ export interface WitnessConfig {
   rounds: number;
   /** The limit for one probe run. */
   timeoutMs: number;
+  /** Probe cases without a difference that an equivalent verdict needs. */
+  minCases: number;
 }
 
-export const WITNESS_DEFAULTS: WitnessConfig = { rounds: 3, timeoutMs: 120_000 };
+export const WITNESS_DEFAULTS: WitnessConfig = { rounds: 3, timeoutMs: 120_000, minCases: 10 };
 
 export const DEFAULT_WORKERS = 2;
 
@@ -434,8 +436,13 @@ export function validateConfig(raw: unknown, source = "graveyard.config.json"): 
   if (models.prober !== undefined) config.models.prober = model("prober");
   if (models.reviewer !== undefined) config.models.reviewer = model("reviewer");
   if (raw.witness !== undefined) {
-    const { rounds = WITNESS_DEFAULTS.rounds, timeoutMs = WITNESS_DEFAULTS.timeoutMs } = v.object(raw.witness, "witness");
+    const {
+      rounds = WITNESS_DEFAULTS.rounds,
+      timeoutMs = WITNESS_DEFAULTS.timeoutMs,
+      minCases = WITNESS_DEFAULTS.minCases,
+    } = v.object(raw.witness, "witness");
     config.witness = {
+      minCases: v.positiveInteger(minCases, "witness.minCases"),
       rounds: v.positiveInteger(rounds, "witness.rounds"),
       timeoutMs: v.positiveInteger(timeoutMs, "witness.timeoutMs"),
     };

@@ -29,17 +29,24 @@ export interface WriteRequest {
   existingTestFile?: string;
 }
 
+/** The rules of SPEC.md section 10 that both writers are given. */
+export const SCRATCH_RULES = `To run the mutated code, copy what you need to a folder in the system temp folder, outside the
+repo, and delete it afterwards. Leave nothing in the repo but the graveyard file.
+If you find that no test can catch this mutant, say why in your answer and add no test.`;
+
 const INSTRUCTIONS = `You write one test that catches a planted bug. Use read_file to look at the code,
 add_graveyard_test to add your test to the graveyard file and run_graveyard_test to check that it passes.
 add_graveyard_test appends: send only your new test(...) block and the imports it needs, never the tests
 that are already in the file. A new file gets the imports of the existing test file. To correct your own
-test, call add_graveyard_test again with the same test name.`;
+test, call add_graveyard_test again with the same test name.
+${SCRATCH_RULES}`;
 
 const PYTHON_INSTRUCTIONS = `You write one test that catches a planted bug. Use read_file to look at the code,
 add_graveyard_test to add your test to the graveyard file and run_graveyard_test to check that it passes.
 add_graveyard_test appends: send only your new test function and the imports it needs, never the tests
 that are already in the file. A new file gets the imports of the existing test file. To correct your own
-test, call add_graveyard_test again with a function whose docstring is the same.`;
+test, call add_graveyard_test again with a function whose docstring is the same.
+${SCRATCH_RULES}`;
 
 /** The absolute path of `file`, which must lie inside `root` and outside its .git directory. */
 export function insideTarget(root: string, file: string): string {
@@ -110,7 +117,7 @@ export async function omegaWriter(
   model: ModelProvider,
   spendBudget: OmegaSpendBudgetPolicy,
   run: { trace?: TraceSink; sessionId?: string } = {},
-): Promise<void> {
+): Promise<string> {
   const tools = new ToolRegistry();
   const definitions = writerTools(request);
   for (const tool of definitions) tools.register(tool);
@@ -131,5 +138,6 @@ export async function omegaWriter(
     ...(run.trace && { trace: run.trace }),
     autoTracing: false,
   });
-  await runtime.run(writer.spec, { input: request.task, ...(run.sessionId && { sessionId: run.sessionId }) });
+  const done = await runtime.run(writer.spec, { input: request.task, ...(run.sessionId && { sessionId: run.sessionId }) });
+  return String(done.content ?? "");
 }

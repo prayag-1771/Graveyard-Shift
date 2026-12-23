@@ -27,7 +27,7 @@ export interface FlakeResult {
   flaky: FlakyTest[];
 }
 
-function failedTests(code: string, output: string): (string | null)[] {
+export function failedTests(code: string, output: string): (string | null)[] {
   const lines = output
     .split(/\r?\n/)
     .filter((line) => FAILED_LINE.test(line))
