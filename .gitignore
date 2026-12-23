@@ -28,6 +28,8 @@ Thumbs.db
 !runs/*/morning-report.md
 !runs/*/morning-report.html
 !runs/*/trace.json
+!runs/*/results.md
+!runs/*/metrics.json
 
 # Local Claude Code settings
 .claude/settings.local.json
