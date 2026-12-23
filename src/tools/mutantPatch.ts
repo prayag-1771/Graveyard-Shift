@@ -45,23 +45,65 @@ export async function restoreMutant(targetDir: string, nightDir: string, worker?
   return journal.file;
 }
 
-/** A night that was killed may never be resumed, so every night's journal is looked at. */
-export async function restoreLeftovers(runsDir: string, targetDir: string): Promise<string[]> {
-  if (!existsSync(runsDir) || !existsSync(path.join(targetDir, ".git"))) return [];
+const nightFolders = (runsDir: string) =>
+  existsSync(runsDir)
+    ? readdirSync(runsDir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => path.join(runsDir, entry.name))
+    : [];
+
+const journalsIn = (folder: string) =>
+  (existsSync(folder) ? readdirSync(folder) : []).flatMap((name) => {
+    const match = /^patch(?:-w(\d+))?\.json$/.exec(name);
+    return match ? [{ name, worker: match[1] === undefined ? undefined : Number(match[1]) }] : [];
+  });
+
+/**
+ * A night that was killed may never be resumed, so every night's journal is looked at. `target`
+ * also looks in the folder a fleet keeps for it, and with `ownOnly` only there.
+ */
+export async function restoreLeftovers(
+  runsDir: string,
+  targetDir: string,
+  target?: string,
+  ownOnly = false,
+): Promise<string[]> {
+  if (!existsSync(path.join(targetDir, ".git"))) return [];
   const restored: string[] = [];
-  for (const night of readdirSync(runsDir, { withFileTypes: true }).filter((entry) => entry.isDirectory())) {
-    const nightDir = path.join(runsDir, night.name);
-    for (const name of readdirSync(nightDir)) {
-      const journal = /^patch(?:-w(\d+))?\.json$/.exec(name);
-      if (!journal) continue;
-      const worker = journal[1] === undefined ? undefined : Number(journal[1]);
+  const folders = nightFolders(runsDir).flatMap((night) => [
+    ...(ownOnly ? [] : [night]),
+    ...(target === undefined ? [] : [path.join(night, target)]),
+  ]);
+  for (const folder of folders) {
+    for (const { name, worker } of journalsIn(folder)) {
       const dir = worker === undefined ? targetDir : workerDir(targetDir, worker);
       // A worktree that is gone took its patched file with it.
-      if (!existsSync(path.join(dir, ".git"))) rmSync(path.join(nightDir, name), { force: true });
+      if (!existsSync(path.join(dir, ".git"))) rmSync(path.join(folder, name), { force: true });
       else {
-        const file = await restoreMutant(dir, nightDir, worker);
+        const file = await restoreMutant(dir, folder, worker);
         if (file !== undefined) restored.push(file);
       }
+    }
+  }
+  return restored;
+}
+
+/**
+ * A journal in a night's own folder does not say which target it was. HEAD is right for a source
+ * file in any of them, so it is restored in each that has the file.
+ */
+export async function restoreSharedLeftovers(runsDir: string, targetDirs: string[]): Promise<string[]> {
+  const restored: string[] = [];
+  for (const night of nightFolders(runsDir)) {
+    for (const { name, worker } of journalsIn(night)) {
+      const journal = readJson<{ file: string }>(path.join(night, name))!;
+      for (const targetDir of targetDirs) {
+        const dir = worker === undefined ? targetDir : workerDir(targetDir, worker);
+        if (!existsSync(path.join(dir, ".git")) || !existsSync(path.join(dir, journal.file))) continue;
+        await git(dir, ["checkout", "HEAD", "--", journal.file]);
+        restored.push(journal.file);
+      }
+      rmSync(path.join(night, name), { force: true });
     }
   }
   return restored;

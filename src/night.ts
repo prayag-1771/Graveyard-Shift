@@ -45,7 +45,7 @@ import {
   type NightQueues,
 } from "./workers.ts";
 
-const WRAP_UP_MS = 45 * 60_000;
+export const WRAP_UP_MS = 45 * 60_000;
 const RETRY_MS = 60_000;
 const CLONE_TIMEOUT_MS = 10 * 60_000;
 const INSTALL_TIMEOUT_MS = 15 * 60_000;
@@ -76,6 +76,8 @@ export interface NightContext {
   worker?: number;
   /** The branch the worker branches are merged into. */
   nightBranch?: string;
+  /** Set when this is one target of a fleet, which writes one report for all. */
+  fleet?: FleetPart;
 }
 
 /** What it returns is kept on the done job as its result. Throwing fails the attempt. */
@@ -108,6 +110,33 @@ export interface NightOptions {
   leaseMs?: number;
   heartbeatMs?: number;
   retryMs?: number;
+  /** Set when this night is one target's part of a fleet. */
+  fleet?: FleetPart;
+}
+
+/** A target's share of a fleet's night. */
+export interface NightSlot {
+  deadline: number;
+  budgetUsd: number;
+  /** How long before the deadline to stop leasing kill-mutant jobs. */
+  wrapUpMs: number;
+}
+
+export interface FleetPart {
+  night: string;
+  /** runs/<night>/<target>, where this target's data goes. */
+  dir: string;
+  /** runs/<night>, whose log gets every line too. */
+  root: string;
+  name: string;
+  slot: NightSlot;
+  /** The process's one trace sink; the fleet closes it. */
+  trace: TraceSink;
+}
+
+/** A live process holds a lease of this night. */
+export class NightRunningError extends Error {
+  override name = "NightRunningError";
 }
 
 /** Returns undefined when the file does not exist. */
@@ -166,7 +195,7 @@ export function listNights(runsDir: string): string[] {
  * The latest night is resumed while it is unfinished and its end time has not come, so a
  * restart after midnight stays in the same night. Otherwise the night is today's.
  */
-function openNight(
+export function openNight(
   runsDir: string,
   until: string,
   now: number,
@@ -188,6 +217,15 @@ function openNight(
   mkdirSync(path.join(runsDir, night), { recursive: true });
   writeJson(path.join(runsDir, night, "night.json"), state);
   return { night, state, resumed: false };
+}
+
+/** A target's folder in a fleet's night, new or resumed. */
+function openPart({ night, dir }: FleetPart, now: number, workers: number) {
+  const saved = readJson<NightState>(path.join(dir, "night.json"));
+  const state = { ...saved, startedAt: saved?.startedAt ?? now, workers: saved?.workers ?? workers };
+  mkdirSync(dir, { recursive: true });
+  writeJson(path.join(dir, "night.json"), state);
+  return { night, state, resumed: saved !== undefined };
 }
 
 /** Step 1: clone or update the target, check out the night branch and install. */
@@ -443,7 +481,7 @@ async function reclaimStaleLeases(
   const alive = stale.find((item) =>
     queues.some((each) => (each.get(item.id)?.leaseExpiresAt ?? 0) > item.leaseExpiresAt!),
   );
-  if (alive) throw new Error(`Another night is running (pid ${holderPid(alive)})`);
+  if (alive) throw new NightRunningError(`Another night is running (pid ${holderPid(alive)})`);
   for (const each of queues) logExpired(context, each.expireLeases(), now());
 }
 
@@ -577,6 +615,7 @@ async function drain(
   context: NightContext,
   options: NightOptions,
   deadline: number,
+  wrapUpMs: number,
   selected: (item: WorkQueueItem) => boolean,
   queues: NightQueues,
   lanes: Lane[],
@@ -585,7 +624,7 @@ async function drain(
   const { queue, log, nightDir } = context;
   const now = options.now ?? Date.now;
   const budget = context.budgetUsd;
-  const wrapUpAt = deadline - WRAP_UP_MS;
+  const wrapUpAt = deadline - wrapUpMs;
   let wrappingUp = false;
   let diskLow = false;
   let rescoresQueued = false;
@@ -621,7 +660,7 @@ async function drain(
     const spent = moneySpent(nightDir);
     if (!wrappingUp && (spent >= budget || now() >= wrapUpAt)) {
       wrappingUp = true;
-      const reason = spent >= budget ? `the $${budget} budget is spent` : `less than 45 minutes before ${formatTime(new Date(deadline))}`;
+      const reason = spent >= budget ? `the $${budget} budget is spent` : `less than ${Math.round(wrapUpMs / 60_000)} minutes before ${formatTime(new Date(deadline))}`;
       log.log("system", `no more kill-mutant jobs: ${reason}`);
     }
     // Once wrapping up, only the rescoring of committed units is still worth starting.
@@ -714,21 +753,28 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
   // Before the night's folder is made: nothing is written to a disk that is too full.
   const disk = await checkDisk(config, options.statfs);
   if (disk.level !== "ok") throw new DiskError(fullMessage(disk));
-  const { night, state, resumed } = openNight(runsDir, until, now(), config.workers ?? DEFAULT_WORKERS, options.night);
+  const part = options.fleet;
+  const defaultWorkers = config.workers ?? DEFAULT_WORKERS;
+  const { night, state, resumed } = part
+    ? openPart(part, now(), defaultWorkers)
+    : openNight(runsDir, until, now(), defaultWorkers, options.night);
   const { workers } = state;
-  const nightDir = path.join(runsDir, night);
+  const nightDir = part?.dir ?? path.join(runsDir, night);
   const log = createNightLog(nightDir, {
     now: () => new Date(now()),
     secrets: secretValues(config.env),
     echo: options.echo,
+    ...(part && { mirror: { dir: part.root, label: part.name } }),
   });
+  const budgetUsd = part?.slot.budgetUsd ?? options.budgetUsd ?? config.budgetUsd;
   const queues = openQueues(nightDir, workers, { leaseMs: options.leaseMs, now: options.now });
   const queue = queues.view;
   const branch = { prefix: config.target.nightBranchPrefix, name: night };
-  const tracing = createTracing(nightDir, config, log);
+  const tracing = part ? { sink: part.trace, close: async () => {} } : createTracing(nightDir, config, log);
   const context: NightContext = {
     trace: tracing.sink,
-    config: { ...config, workers },
+    config: { ...config, workers, ...(part && { budgetUsd }) },
+    fleet: part,
     night,
     nightDir,
     targetDir: path.resolve(config.rootDir, config.target.dir),
@@ -738,7 +784,7 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
       appendFileSync(path.join(nightDir, "spend.jsonl"), `${JSON.stringify({ usd })}\n`);
       log.note("system", "spend", { event: "spend", usd, totalUsd: moneySpent(nightDir) });
     },
-    budgetUsd: options.budgetUsd ?? config.budgetUsd,
+    budgetUsd,
     signal,
     fetch: options.fetch,
     now,
@@ -755,7 +801,7 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
     log.note("system", "night process started", { event: "start", workers, budgetUsd: context.budgetUsd });
     if (resumed && !signal?.aborted) await recoverTarget(context.targetDir, `${branch.prefix}${night}`, workers);
     // Before anything reads the target: a killed probe may have left a mutant in it.
-    for (const file of await restoreLeftovers(runsDir, context.targetDir)) {
+    for (const file of await restoreLeftovers(runsDir, context.targetDir, config.target.name, part !== undefined)) {
       log.log("system", `restored ${file}, left patched by a process that was stopped`);
     }
     await (options.prepare ?? prepareTarget)(context);
@@ -768,8 +814,9 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
       const unmerged = new Set<number>();
       const merge = () => mergeWorkers(context.targetDir, branch, workers, log, unmerged);
       const lanes = makeLanes(context, queues, dirs, selected);
-      const end = nextOccurrence(state.startedAt, until);
-      stoppedByDisk = (await drain(context, options, end, selected, queues, lanes, merge)) === "disk full";
+      const end = part?.slot.deadline ?? nextOccurrence(state.startedAt, until);
+      const margin = part?.slot.wrapUpMs ?? WRAP_UP_MS;
+      stoppedByDisk = (await drain(context, options, end, margin, selected, queues, lanes, merge)) === "disk full";
     }
     if (signal?.aborted) {
       log.log("system", "process stopped");

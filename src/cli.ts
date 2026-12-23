@@ -8,6 +8,7 @@ import { ConfigError, loadConfig, modelList, pathInside, selectUnits, type Loade
 import { DEFAULT_PORT, startDashboard } from "./dashboard/server.ts";
 import { DiskError, freeSpace, type Statfs } from "./disk.ts";
 import { finishNight } from "./finish.ts";
+import { fleetViews, runFleet, writeFleetNight } from "./fleet.ts";
 import { killMutantJob } from "./jobs/killMutant.ts";
 import { mutateUnitJob } from "./jobs/mutateUnit.ts";
 import { safeText } from "./log.ts";
@@ -112,10 +113,13 @@ function unitNames(values: Record<string, unknown>): string[] | undefined {
 function load(rootDir: string, values: Record<string, unknown>): { config: LoadedConfig; units?: string[] } {
   const config = loadConfig({ rootDir, configPath: values.config as string | undefined });
   const units = unitNames(values);
-  if (units) selectUnits(config, units);
+  const all = fleetViews(config);
+  if (units) selectUnits({ ...config, units: all.flatMap((view) => view.config.units) }, units);
   // The name is already limited to safe characters; runs/<name> could still be a link elsewhere.
   if (values.night !== undefined) pathInside(rootDir, path.join("runs", values.night as string), "--night");
-  if (values.ledger !== undefined) ledgerPath(rootDir, config.target.name, values.ledger as string);
+  if (values.ledger !== undefined) {
+    for (const view of all) ledgerPath(rootDir, view.name, values.ledger as string);
+  }
   return { config, units };
 }
 
@@ -139,7 +143,7 @@ async function night(rootDir: string, values: Record<string, unknown>, output: O
   };
   process.once("SIGINT", onSigint);
   try {
-    await runNight({
+    await (config.targets ? runFleet : runNight)({
       config,
       handlers: { "mutate-unit": mutateUnitJob(), "kill-mutant": killMutantJob(), "rescore-unit": rescoreUnitJob() },
       finish: finishNight,
@@ -169,25 +173,37 @@ async function status(rootDir: string, values: Record<string, unknown>, output: 
     return;
   }
   const nightDir = path.join(runsDir, chosen);
-  const items = readQueueItems(nightDir).filter((item) => !units || units.includes(unitOf(item).name));
+  // A fleet's night keeps a folder per target.
+  const fleet = isFleetNight(nightDir);
+  const folders = fleet
+    ? fleetViews(config).map((view) => ({ name: view.name, dir: path.join(nightDir, view.name) }))
+    : [{ name: config.target.name, dir: nightDir }];
   const lines = [`Night ${chosen}`];
-  for (const [kind, states] of Object.entries(countJobs({ list: () => items }))) {
-    lines.push(`  ${kind.padEnd(13)} ${Object.entries(states).map(([state, n]) => `${n} ${state}`).join(", ")}`);
-  }
+  const items = folders.flatMap(({ name, dir }) => {
+    const own = readQueueItems(dir).filter((item) => !units || units.includes(unitOf(item).name));
+    if (fleet) lines.push(`Target ${name}`);
+    for (const [kind, states] of Object.entries(countJobs({ list: () => own }))) {
+      lines.push(`  ${kind.padEnd(13)} ${Object.entries(states).map(([state, n]) => `${n} ${state}`).join(", ")}`);
+    }
+    return own;
+  });
   const current = items.filter((item) => item.state === "leased").map((item) => {
     const stale = item.leaseExpiresAt! < Date.now() ? ", stale" : "";
     return `${jobLabel(item)} (pid ${holderPid(item)}${stale})`;
   });
   lines.push(`Current job: ${current.join(", ") || "none"}`);
-  lines.push(`Money spent: $${moneySpent(nightDir).toFixed(2)} of $${config.budgetUsd.toFixed(2)}`);
+  const spent = folders.reduce((sum, { dir }) => sum + moneySpent(dir), 0);
+  lines.push(`Money spent: $${spent.toFixed(2)} of $${config.budgetUsd.toFixed(2)}`);
   lines.push(...space);
   output.out(block(lines));
 }
 
-/** Prints the ranking and what a night would do; writes nothing. */
-async function plan(rootDir: string, values: Record<string, unknown>, output: Output, statfs?: Statfs): Promise<void> {
-  const { config, units } = load(rootDir, values);
-  const targetDir = path.resolve(rootDir, config.target.dir);
+const isFleetNight = (nightDir: string) =>
+  readJson<{ order?: string[] }>(path.join(nightDir, "night.json"))?.order !== undefined;
+
+/** One target's ranking and what tonight would do with it. */
+async function targetPlan(config: LoadedConfig, units: string[] | undefined, night: string): Promise<string[]> {
+  const targetDir = path.resolve(config.rootDir, config.target.dir);
   const { by, ranked, problem } = await rankUnits(units ? selectUnits(config, units) : config, targetDir);
   const lines = problem ? [`Cannot rank by SonarQube: ${problem}`] : [];
   if (by === "line count" && !existsSync(targetDir)) {
@@ -195,19 +211,34 @@ async function plan(rootDir: string, values: Record<string, unknown>, output: Ou
   }
   lines.push(`${ranked.length} units, ranked by ${by}:`);
   for (const { unit, priority, detail } of ranked) lines.push(`  ${priority.padEnd(7)} ${unit.name} (${detail})`);
+  lines.push(
+    `Tonight: mutate each unit that changed since its last scan on ${config.target.nightBranchPrefix}${night}, then write a test for each survivor ` +
+      `with the ${ladderOf(config).join(", then ")} writer until 45 minutes before ${config.until} or $${config.budgetUsd} is spent.`,
+    `Then: rescore, push to ${config.github.owner}/${config.github.repo}, open a draft PR and write the report.`,
+  );
+  return lines;
+}
 
+/** Prints what a night would do; writes nothing. */
+async function plan(rootDir: string, values: Record<string, unknown>, output: Output, statfs?: Statfs): Promise<void> {
+  const { config, units } = load(rootDir, values);
   const runsDir = path.join(rootDir, "runs");
   const named = values.night as string | undefined;
   const latest = named ?? listNights(runsDir).at(-1);
   const state = latest === undefined ? undefined : readJson<{ finishedAt?: number }>(path.join(runsDir, latest, "night.json"));
+  const lines: string[] = [];
   if (state && state.finishedAt === undefined) {
     lines.push(`Night ${latest} is unfinished: "night" resumes it if its end time has not come.`);
   }
-  lines.push(
-    `Tonight: mutate each unit that changed since its last scan on ${config.target.nightBranchPrefix}${named ?? "<date>"}, then write a test for each survivor ` +
-      `with the ${ladderOf(config).join(", then ")} writer until 45 minutes before ${config.until} or $${config.budgetUsd} is spent.`,
-    `Then: rescore, push to ${config.github.owner}/${config.github.repo}, open a draft PR and write the report.`,
-  );
+  if (config.targets) {
+    lines.push("The window and budget are split by weight; what one target does not use goes to the next.");
+  }
+  for (const view of fleetViews(config)) {
+    const own = units?.filter((name) => view.config.units.some((unit) => unit.name === name));
+    if (own?.length === 0) continue;
+    if (config.targets) lines.push(`Target ${view.name} (weight ${view.weight})`);
+    lines.push(...(await targetPlan(view.config, own, named ?? "<date>")));
+  }
   lines.push(...(await freeLines(config, statfs)));
   output.out(block(lines));
 }
@@ -218,7 +249,9 @@ function report(rootDir: string, values: Record<string, unknown>, output: Output
   const chosen = (values.night as string | undefined) ?? listNights(runsDir).at(-1);
   if (chosen === undefined) throw new Error("No night has run yet");
   if (!existsSync(path.join(runsDir, chosen))) throw new Error(`There is no night ${chosen} in ${runsDir}`);
-  const files = writeMorningReport(path.join(runsDir, chosen), config);
+  const nightDir = path.join(runsDir, chosen);
+  const write = isFleetNight(nightDir) ? writeFleetNight : writeMorningReport;
+  const files = write(nightDir, config);
   output.out(block([files.markdown, files.html]));
 }
 
@@ -253,22 +286,28 @@ async function dashboard(
 async function fork(rootDir: string, values: Record<string, unknown>, output: Output): Promise<void> {
   const { config } = load(rootDir, values);
   const force = values.force === true;
-  const written = await setupFork(config, { force });
-  if (written.length === 0) {
+  for (const view of fleetViews(config)) {
+    const prefix = config.targets ? `${view.name}: ` : "";
+    const written = await setupFork(view.config, { force });
+    if (written.length === 0) {
+      output.out(
+        block([
+          prefix +
+            (force
+              ? "The fork's files already match the template."
+              : "The fork is already set up. Use --force to rewrite files that differ from the template."),
+        ]),
+      );
+      continue;
+    }
     output.out(
-      force
-        ? "The fork's files already match the template."
-        : "The fork is already set up. Use --force to rewrite files that differ from the template.",
+      block([
+        `${prefix}Wrote ${written.join(" and ")} to ${view.config.target.baseBranch}.`,
+        "On GitHub, enable Actions on the fork and add the SONAR_TOKEN secret. " +
+          "In SonarQube Cloud, turn Automatic Analysis off for the project.",
+      ]),
     );
-    return;
   }
-  output.out(
-    block([
-      `Wrote ${written.join(" and ")} to ${config.target.baseBranch}.`,
-      "On GitHub, enable Actions on the fork and add the SONAR_TOKEN secret. " +
-        "In SonarQube Cloud, turn Automatic Analysis off for the project.",
-    ]),
-  );
 }
 
 /** Returns the process exit code: 0 ok, 1 failed, 2 usage error, 3 not enough disk space. */

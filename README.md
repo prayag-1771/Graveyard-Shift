@@ -106,6 +106,9 @@ You need Node.js 22.18 or later, git, and a GitHub fork of the target repo.
    - `FI_API_KEY` and `FI_SECRET_KEY`: Future AGI keys, to send traces there (optional).
    - `GITHUB_TOKEN`: optional if `gh auth login` is done.
 3. Edit `graveyard.config.json`: the target repo, its test command and the units to mutate.
+   For several repos in one night, replace `target`, `units` and `github` with `targets`: a list of
+   target objects, each with its own `units`, `github`, `sonar.projectKey` and `weight` (default 1).
+   The night's time and budget are split by weight.
 4. Once per fork: `node src/cli.ts setup-fork`, which adds the SonarQube workflow to the fork.
 5. Check the plan, then start the night:
 

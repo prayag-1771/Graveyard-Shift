@@ -11,6 +11,8 @@ interface Event {
   message: string;
   detail?: Record<string, any>;
   note?: boolean;
+  /** Set in a fleet's log: which target the line is about. */
+  target?: string;
 }
 
 export interface Lane {
@@ -93,7 +95,11 @@ export function summarize(
 ): Summary {
   const events = parse(text);
   const units = new Map<string, UnitRow>();
-  const unit = (name: string) => {
+  /** The target of the line being read; a fleet's units are told apart by it. */
+  let target: string | undefined;
+  const scoped = (name: string) => (target === undefined ? name : `${target}/${name}`);
+  const unit = (short: string) => {
+    const name = scoped(short);
     let row = units.get(name);
     if (!row) units.set(name, (row = { name, killed: 0, equivalent: 0, dead: 0 }));
     return row;
@@ -122,13 +128,14 @@ export function summarize(
   const deadUnitJobs = new Set<string>();
   const scanning = new Set<string>();
   const rescored = new Set<string>();
-  let counts: Counts | undefined;
+  // By target, as each counts its own queue and spend.
+  const countsBy = new Map<string | undefined, Counts>();
+  const spentBy = new Map<string | undefined, number>();
   let budgetUsd = options.budgetUsd;
-  let spent: number | undefined;
   let ended = false;
 
   const verdict = (kind: "killed" | "equivalent" | "dead", label: string, event: Event) => {
-    const id = String(event.detail?.key ?? `${label} ${event.time}`);
+    const id = scoped(String(event.detail?.key ?? `${label} ${event.time}`));
     if (verdicts.has(id)) return false;
     verdicts.add(id);
     unit(label.split(" ")[0]!)[kind]++;
@@ -141,19 +148,21 @@ export function summarize(
 
   for (const event of events) {
     const { time, message, detail } = event;
+    target = event.target;
     if (event.note) {
       if (detail?.event === "start") {
         ended = false;
         idle();
-        budgetUsd = Number(detail.budgetUsd ?? budgetUsd);
+        // A fleet's note has one target's share, not the night's budget.
+        if (target === undefined) budgetUsd = Number(detail.budgetUsd ?? budgetUsd);
         for (let worker = 0; worker < Number(detail.workers ?? 0); worker++) lane(worker);
       } else if (detail?.event === "end") {
         ended = true;
         idle();
       } else if (detail?.event === "counts") {
-        counts = detail.counts as Counts;
+        countsBy.set(target, detail.counts as Counts);
       } else if (detail?.event === "spend") {
-        spent = Number(detail.totalUsd);
+        spentBy.set(target, Number(detail.totalUsd));
       } else if (detail?.event === "job") {
         const found = lane(detail.worker);
         const next = detail.state === "started" ? { job: String(detail.label), since: time } : {};
@@ -201,15 +210,15 @@ export function summarize(
       reviews.push({ time, label: match[1]!, verdict: "skipped", detail: match[2]! });
     } else if ((match = PATTERNS.scanned.exec(message))) {
       Object.assign(unit(match[1]!), { survivors: Number(match[2]), before: Number(match[3]) });
-      scanning.delete(match[1]!);
+      scanning.delete(scoped(match[1]!));
     } else if ((match = PATTERNS.rescored.exec(message))) {
       Object.assign(unit(match[1]!), { before: Number(match[2]), after: Number(match[3]) });
-      rescored.add(match[1]!);
+      rescored.add(scoped(match[1]!));
     } else if ((match = PATTERNS.scan.exec(message))) {
       const row = unit(match[1]!);
       const retried = PATTERNS.retried.exec(message);
       if (retried) row.survivors = Number(retried[1]) + Number(retried[2]) + Number(retried[3]);
-      else if (match[2] !== "retry") scanning.add(match[1]!);
+      else if (match[2] !== "retry") scanning.add(scoped(match[1]!));
     } else if ((match = PATTERNS.usedUp.exec(message))) {
       modelsUsedUp.push({ time, model: match[1]!, what: match[2]!, until: match[3]! });
     } else if (PATTERNS.deferred.test(message)) {
@@ -219,8 +228,15 @@ export function summarize(
 
   const rows = [...units.values()];
   const kills = killsOverTime.length;
-  const countsDerived = counts === undefined;
-  if (!counts) {
+  const countsDerived = countsBy.size === 0;
+  let counts: Counts = {};
+  for (const each of countsBy.values()) {
+    for (const [kind, states] of Object.entries(each) as [JobKind, Record<string, number>][]) {
+      const sum = (counts[kind] ??= {}) as Record<string, number>;
+      for (const [state, n] of Object.entries(states)) sum[state] = (sum[state] ?? 0) + n;
+    }
+  }
+  if (countsDerived) {
     const states = (entries: [string, number][]) => Object.fromEntries(entries.filter(([, n]) => n > 0));
     const sum = (of: (row: UnitRow) => number) => rows.reduce((total, row) => total + of(row), 0);
     const dead = (kind: JobKind) => [...deadUnitJobs].filter((label) => label.startsWith(`${kind} `)).length;
@@ -260,7 +276,7 @@ export function summarize(
     lastEventAt,
     elapsedMs: startedAt === undefined ? 0 : Math.max(0, end - Date.parse(startedAt)),
     kills,
-    spentUsd: spent ?? options.spentUsd ?? 0,
+    spentUsd: spentBy.size > 0 ? [...spentBy.values()].reduce((a, b) => a + b, 0) : (options.spentUsd ?? 0),
     budgetUsd,
     counts,
     countsDerived,

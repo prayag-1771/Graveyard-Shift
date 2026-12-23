@@ -102,6 +102,7 @@ export async function finishNight(context: NightContext, options: FinishOptions 
     log.log("system", `could not publish the night: ${message}`);
   }
   writeJson(path.join(nightDir, "outcome.json"), outcome);
+  if (context.fleet) return;
   writeMorningReport(nightDir, config);
   log.log("report", "morning report written");
 }

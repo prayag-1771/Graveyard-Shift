@@ -36,12 +36,20 @@ export function formatLine(date: Date, agent: Agent, message: string): string {
 
 export function createNightLog(
   runDir: string,
-  options: { now?: () => Date; secrets?: string[]; echo?: (line: string) => void } = {},
+  options: {
+    now?: () => Date;
+    secrets?: string[];
+    echo?: (line: string) => void;
+    /** A second folder that gets every line, marked with the label: a fleet's log of one target. */
+    mirror?: { dir: string; label: string };
+  } = {},
 ): NightLog {
   const now = options.now ?? (() => new Date());
   const secrets = options.secrets?.filter((secret) => secret !== "") ?? [];
   const redact = (text: string) => secrets.reduce((out, secret) => out.replaceAll(secret, "[redacted]"), text);
   mkdirSync(runDir, { recursive: true });
+  const { mirror } = options;
+  if (mirror) mkdirSync(mirror.dir, { recursive: true });
 
   function record(date: Date, agent: Agent, message: string, detail?: Record<string, unknown>, note?: true) {
     // Redacted first, so that the cap cannot leave part of a secret behind.
@@ -50,6 +58,10 @@ export function createNightLog(
     const json = JSON.stringify(event, (_key, value: unknown) => (typeof value === "string" ? redact(value) : value));
     // Each append is a single write of one whole line.
     appendFileSync(path.join(runDir, "events.jsonl"), `${json}\n`);
+    if (mirror) {
+      const marked = JSON.stringify({ ...JSON.parse(json), target: mirror.label });
+      appendFileSync(path.join(mirror.dir, "events.jsonl"), `${marked}\n`);
+    }
     return safeMessage;
   }
 
@@ -62,7 +74,9 @@ export function createNightLog(
       const safeMessage = record(date, agent, message, detail);
       const line = formatLine(date, agent, safeMessage);
       appendFileSync(path.join(runDir, "night-shift.log"), `${line}\n`);
-      options.echo?.(line);
+      const shared = mirror ? formatLine(date, agent, `[${mirror.label}] ${safeMessage}`) : line;
+      if (mirror) appendFileSync(path.join(mirror.dir, "night-shift.log"), `${shared}\n`);
+      options.echo?.(shared);
     },
   };
 }

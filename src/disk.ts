@@ -10,19 +10,20 @@ const MB = 1024 * 1024;
 export type Statfs = (dir: string) => Promise<{ bavail: number; bsize: number }>;
 
 export interface Space {
-  /** "runs" or the target's folder. */
+  /** "runs" or a target's folder. */
   folder: string;
   drive: string;
   freeMb: number;
 }
 
-/** The free space on the drive of runs/ and on the drive of the target. */
+/** The free space on the drive of runs/ and on the drive of each target. */
 export async function freeSpace(
-  config: Pick<LoadedConfig, "rootDir" | "target">,
+  config: Pick<LoadedConfig, "rootDir" | "target" | "targets">,
   statfs: Statfs = (dir) => nodeStatfs(dir),
 ): Promise<Space[]> {
+  const targets = config.targets?.map((each) => each.target.dir) ?? [config.target.dir];
   return Promise.all(
-    ["runs", config.target.dir].map(async (folder) => {
+    ["runs", ...targets].map(async (folder) => {
       // Before the first night neither folder exists: ask about the nearest one that does.
       let dir = path.resolve(config.rootDir, folder);
       while (!existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);

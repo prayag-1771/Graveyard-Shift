@@ -28,7 +28,7 @@ export interface Outcome {
 
 type Block =
   | { kind: "text"; text: string }
-  | { kind: "heading"; text: string }
+  | { kind: "heading"; text: string; level?: 3 }
   | { kind: "list"; items: string[] }
   | { kind: "table"; head: string[]; rows: string[][] }
   | { kind: "code"; lines: string[] };
@@ -144,8 +144,7 @@ function modelLines(nightDir: string): string[] {
   });
 }
 
-function blocks(nightDir: string, config: LoadedConfig): Block[] {
-  const night = path.basename(nightDir);
+function blocks(nightDir: string, config: LoadedConfig, night: string): Block[] {
   const items = readQueueItems(nightDir);
   const scores = readJson<Scores>(path.join(nightDir, "scores.json")) ?? {};
   const outcome = readJson<Outcome>(path.join(nightDir, "outcome.json"));
@@ -309,7 +308,7 @@ function toMarkdown(title: string, content: Block[]): string {
   const parts = content.map((block) => {
     switch (block.kind) {
       case "heading":
-        return `## ${block.text}`;
+        return `${"#".repeat(block.level ?? 2)} ${block.text}`;
       case "text":
         return escapeMarkdown(block.text);
       case "list":
@@ -338,7 +337,7 @@ function toHtml(title: string, content: Block[]): string {
   const parts = content.map((block) => {
     switch (block.kind) {
       case "heading":
-        return `<h2>${escapeHtml(block.text)}</h2>`;
+        return `<h${block.level ?? 2}>${escapeHtml(block.text)}</h${block.level ?? 2}>`;
       case "text":
         return `<p>${inline(block.text)}</p>`;
       case "list":
@@ -372,8 +371,93 @@ function writeText(file: string, text: string): void {
 
 /** Writes both reports and returns their paths. The files are kept in git, so secrets are removed. */
 export function writeMorningReport(nightDir: string, config: LoadedConfig): { markdown: string; html: string } {
-  const title = `Graveyard Shift: night of ${path.basename(nightDir)}`;
-  const content = blocks(nightDir, config);
+  const night = path.basename(nightDir);
+  return writeReport(nightDir, config, night, blocks(nightDir, config, night));
+}
+
+/** One target of a fleet's report: its folder, its config, and why it has nothing if it has not. */
+export interface FleetSection {
+  name: string;
+  dir: string;
+  config: LoadedConfig;
+  problem?: string;
+}
+
+/** One report for the night: a fleet summary, then a section per target. */
+export function writeFleetReport(
+  nightDir: string,
+  config: LoadedConfig,
+  sections: FleetSection[],
+): { markdown: string; html: string } {
+  const night = path.basename(nightDir);
+  const ran = sections.map((section) => ({ ...section, ran: existsSync(path.join(section.dir, "queue.jsonl")) }));
+  const rows = ran.map((section) => {
+    if (!section.ran) return { name: section.name, killed: 0, tests: 0, spent: 0, cells: ["not run", "", ""] };
+    const items = readQueueItems(section.dir);
+    const killed = items.filter((item) => item.kind === "kill-mutant" && item.result?.verdict === "killed");
+    const outcome = readJson<Outcome>(path.join(section.dir, "outcome.json"));
+    return {
+      name: section.name,
+      killed: killed.length,
+      tests: new Set(killed.map((item) => item.result!.commit)).size,
+      spent: moneySpent(section.dir),
+      cells: [
+        section.problem ? "failed" : "ran",
+        outcome?.pr?.url ?? "none",
+        outcome?.gate.status ?? "NOT CHECKED",
+      ],
+    };
+  });
+  const total = (of: (row: (typeof rows)[number]) => number) => rows.reduce((sum, row) => sum + of(row), 0);
+  const content: Block[] = [
+    {
+      kind: "text",
+      text: total((row) => row.killed) > 0 ? "Your tests got stronger overnight." : "No tests were added tonight.",
+    },
+    { kind: "heading", text: "Fleet summary" },
+    {
+      kind: "list",
+      items: [
+        `Targets: ${sections.length}`,
+        `Mutants killed: ${total((row) => row.killed)}`,
+        `Tests added: ${total((row) => row.tests)}`,
+        `Model spend: $${total((row) => row.spent).toFixed(2)} of $${config.budgetUsd.toFixed(2)}`,
+      ],
+    },
+    {
+      kind: "table",
+      head: ["Target", "Run", "Killed", "Tests", "Pull request", "Quality gate"],
+      rows: rows.map(({ name, killed, tests, cells: [state, pr, gate] }) => [
+        name,
+        state!,
+        String(killed),
+        String(tests),
+        pr!,
+        gate!,
+      ]),
+    },
+  ];
+  for (const section of ran) {
+    content.push({ kind: "heading", text: section.name });
+    if (section.problem) content.push({ kind: "text", text: `Problem: ${shorten(section.problem)}` });
+    if (!section.ran) {
+      if (!section.problem) content.push({ kind: "text", text: "Not run tonight." });
+      continue;
+    }
+    for (const block of blocks(section.dir, section.config, night)) {
+      content.push(block.kind === "heading" ? { ...block, level: 3 } : block);
+    }
+  }
+  return writeReport(nightDir, config, night, content);
+}
+
+function writeReport(
+  nightDir: string,
+  config: LoadedConfig,
+  night: string,
+  content: Block[],
+): { markdown: string; html: string } {
+  const title = `Graveyard Shift: night of ${night}`;
   const redact = (text: string) =>
     secretValues(config.env).reduce((out, secret) => out.replaceAll(secret, "[redacted]"), text);
   const files = {

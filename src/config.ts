@@ -89,6 +89,16 @@ export const WITNESS_DEFAULTS: WitnessConfig = { rounds: 3, timeoutMs: 120_000 }
 
 export const DEFAULT_WORKERS = 2;
 
+/** One entry of `targets`: a target with its own units, SonarQube project and GitHub repository. */
+export interface FleetTargetConfig {
+  target: TargetConfig;
+  /** Its part of the night's window and budget. */
+  weight: number;
+  units: UnitConfig[];
+  sonar?: SonarConfig;
+  github: { owner: string; repo: string };
+}
+
 export interface GraveyardConfig {
   /** Parallel workers; absent means DEFAULT_WORKERS. */
   workers?: number;
@@ -96,6 +106,8 @@ export interface GraveyardConfig {
   witness?: WitnessConfig;
   /** Absent means DISK_DEFAULTS. */
   disk?: DiskConfig;
+  /** A fleet; `target`, `units`, `sonar` and `github` are then those of its first entry. */
+  targets?: FleetTargetConfig[];
   target: TargetConfig;
   stryker: StrykerConfig;
   units: UnitConfig[];
@@ -225,38 +237,38 @@ class Validator {
   }
 }
 
-function readTarget(v: Validator, value: unknown): TargetConfig {
-  const t = v.object(value, "target");
-  const testCommand = v.matching(t.testCommand, "target.testCommand", /\{tests\}/, 'a command containing "{tests}"');
-  const graveyardFile = v.matching(t.graveyardFile, "target.graveyardFile", /\{name\}/, 'a path containing "{name}"');
-  const verifyEnv = v.array(t.verifyEnv, "target.verifyEnv").map((entry, i) => {
-    const vars = v.object(entry, `target.verifyEnv[${i}]`);
+function readTarget(v: Validator, value: unknown, at = "target"): TargetConfig {
+  const t = v.object(value, at);
+  const testCommand = v.matching(t.testCommand, `${at}.testCommand`, /\{tests\}/, 'a command containing "{tests}"');
+  const graveyardFile = v.matching(t.graveyardFile, `${at}.graveyardFile`, /\{name\}/, 'a path containing "{name}"');
+  const verifyEnv = v.array(t.verifyEnv, `${at}.verifyEnv`).map((entry, i) => {
+    const vars = v.object(entry, `${at}.verifyEnv[${i}]`);
     for (const [key, item] of Object.entries(vars)) {
-      if (typeof item !== "string") v.fail(`target.verifyEnv[${i}].${key}`, "a string", item);
+      if (typeof item !== "string") v.fail(`${at}.verifyEnv[${i}].${key}`, "a string", item);
     }
     return vars as Record<string, string>;
   });
   // The name is also a folder under state/.
-  if (typeof t.name === "string" && /[\\/]|^\.\.?$/.test(t.name)) v.errors.push("target.name: must not be a path");
+  if (typeof t.name === "string" && /[\\/]|^\.\.?$/.test(t.name)) v.errors.push(`${at}.name: must not be a path`);
   return {
-    name: v.string(t.name, "target.name"),
-    repo: v.string(t.repo, "target.repo"),
-    upstream: v.string(t.upstream, "target.upstream"),
-    dir: v.relativePath(t.dir, "target.dir"),
-    baseBranch: v.string(t.baseBranch, "target.baseBranch"),
-    nightBranchPrefix: v.string(t.nightBranchPrefix, "target.nightBranchPrefix"),
-    install: v.string(t.install, "target.install"),
+    name: v.string(t.name, `${at}.name`),
+    repo: v.string(t.repo, `${at}.repo`),
+    upstream: v.string(t.upstream, `${at}.upstream`),
+    dir: v.relativePath(t.dir, `${at}.dir`),
+    baseBranch: v.string(t.baseBranch, `${at}.baseBranch`),
+    nightBranchPrefix: v.string(t.nightBranchPrefix, `${at}.nightBranchPrefix`),
+    install: v.string(t.install, `${at}.install`),
     testCommand,
     graveyardFile,
     verifyEnv,
   };
 }
 
-function readUnits(v: Validator, value: unknown): UnitConfig[] {
+function readUnits(v: Validator, value: unknown, at = "units"): UnitConfig[] {
   const names = new Set<string>();
   const sources = new Set<string>();
-  return v.array(value, "units").map((entry, i) => {
-    const field = `units[${i}]`;
+  return v.array(value, at).map((entry, i) => {
+    const field = `${at}[${i}]`;
     const u = v.object(entry, field);
     const unit = {
       name: v.string(u.name, `${field}.name`),
@@ -272,15 +284,62 @@ function readUnits(v: Validator, value: unknown): UnitConfig[] {
   });
 }
 
-function readSonar(v: Validator, value: unknown): SonarConfig {
-  const s = v.object(value, "sonar");
+function readSonar(v: Validator, value: unknown, at = "sonar"): SonarConfig {
+  const s = v.object(value, at);
   return {
-    cloud: v.oneOf(s.cloud, "sonar.cloud", ["eu", "us"]),
-    organization: v.string(s.organization, "sonar.organization"),
-    projectKey: v.string(s.projectKey, "sonar.projectKey"),
+    cloud: v.oneOf(s.cloud, `${at}.cloud`, ["eu", "us"]),
+    organization: v.string(s.organization, `${at}.organization`),
+    projectKey: v.string(s.projectKey, `${at}.projectKey`),
     complexityThreshold:
-      s.complexityThreshold === undefined ? 25 : v.positive(s.complexityThreshold, "sonar.complexityThreshold"),
+      s.complexityThreshold === undefined ? 25 : v.positive(s.complexityThreshold, `${at}.complexityThreshold`),
   };
+}
+
+function readGithub(v: Validator, value: unknown, at = "github"): { owner: string; repo: string } {
+  const github = v.object(value, at);
+  return { owner: v.string(github.owner, `${at}.owner`), repo: v.string(github.repo, `${at}.repo`) };
+}
+
+/**
+ * The entries of `targets`. The top-level `sonar` gives each its cloud, organization and
+ * threshold; the project key is its own.
+ */
+function readTargets(v: Validator, raw: Obj): FleetTargetConfig[] {
+  for (const key of ["target", "units", "github"]) {
+    if (raw[key] !== undefined) v.errors.push(`${key}: belongs in each entry of targets`);
+  }
+  const shared = isObject(raw.sonar) ? { ...raw.sonar, projectKey: undefined } : {};
+  const targets = v.array(raw.targets, "targets").map((value, i) => {
+    const at = `targets[${i}]`;
+    const entry = v.object(value, at);
+    const target = readTarget(v, entry, at);
+    // The name is a folder of the night beside its own files.
+    if (target.name && !/^[\w-]+$/.test(target.name)) {
+      v.errors.push(`${at}.name: may hold only letters, digits, "-" and "_"`);
+    }
+    const fleet: FleetTargetConfig = {
+      target,
+      weight: entry.weight === undefined ? 1 : v.positive(entry.weight, `${at}.weight`),
+      units: readUnits(v, entry.units, `${at}.units`),
+      github: readGithub(v, entry.github, `${at}.github`),
+    };
+    if (entry.sonar !== undefined) {
+      fleet.sonar = readSonar(v, { ...shared, ...v.object(entry.sonar, `${at}.sonar`) }, `${at}.sonar`);
+    }
+    return fleet;
+  });
+
+  const fold = (text: string) => path.posix.normalize(text.replaceAll("\\", "/")).replace(/\/$/, "").toLowerCase();
+  targets.forEach(({ target }, i) => {
+    for (const { target: other } of targets.slice(0, i)) {
+      if (target.name.toLowerCase() === other.name.toLowerCase()) v.errors.push(`targets[${i}].name: duplicate target`);
+      // Nor may one be another's worker worktree, or lie inside it.
+      const [a, b] = [fold(target.dir), fold(other.dir)];
+      const clashes = (x: string, y: string) => x === y || x.startsWith(`${y}/`) || x.replace(/-w\d+$/, "") === y;
+      if (clashes(a, b) || clashes(b, a)) v.errors.push(`targets[${i}].dir: overlaps the folder of another target`);
+    }
+  });
+  return targets;
 }
 
 function readPrices(v: Validator, value: unknown): Record<string, ModelPrice> {
@@ -323,7 +382,7 @@ export function validateConfig(raw: unknown, source = "graveyard.config.json"): 
   const v = new Validator();
   const stryker = v.object(raw.stryker, "stryker");
   const models = v.object(raw.models, "models");
-  const github = v.object(raw.github, "github");
+  const fleet = raw.targets === undefined ? undefined : readTargets(v, raw);
   const model = (name: "triage" | "writer" | "writerStrong" | "prober" | "reviewer"): ModelChoice => {
     const one = (value: unknown, field: string) => {
       if (value !== "tirion") return v.matching(value, field, /^[\w-]+:\S+$/, 'a "provider:model" string');
@@ -336,20 +395,23 @@ export function validateConfig(raw: unknown, source = "graveyard.config.json"): 
   };
 
   const config: GraveyardConfig = {
-    target: readTarget(v, raw.target),
+    target: fleet ? fleet[0]?.target! : readTarget(v, raw.target),
     stryker: {
       concurrency: v.positiveInteger(stryker.concurrency, "stryker.concurrency"),
       timeoutMs: v.positiveInteger(stryker.timeoutMs, "stryker.timeoutMs"),
       unitTimeoutMinutes: v.positive(stryker.unitTimeoutMinutes, "stryker.unitTimeoutMinutes"),
     },
-    units: readUnits(v, raw.units),
+    units: fleet ? (fleet[0]?.units ?? []) : readUnits(v, raw.units),
     writer: raw.writer === undefined ? "tirion" : v.oneOf(raw.writer, "writer", ["tirion", "omega"]),
     models: { triage: model("triage"), writer: model("writer") },
     budgetUsd: v.positive(raw.budgetUsd, "budgetUsd"),
     until: v.matching(raw.until, "until", /^([01]\d|2[0-3]):[0-5]\d$/, "a time as HH:MM"),
-    github: { owner: v.string(github.owner, "github.owner"), repo: v.string(github.repo, "github.repo") },
+    github: fleet ? fleet[0]?.github! : readGithub(v, raw.github),
   };
-  if (raw.sonar !== undefined) config.sonar = readSonar(v, raw.sonar);
+  if (fleet) {
+    config.targets = fleet;
+    config.sonar = fleet[0]?.sonar;
+  } else if (raw.sonar !== undefined) config.sonar = readSonar(v, raw.sonar);
   if (raw.tirion !== undefined) config.tirion = readTirion(v, raw.tirion);
   if (models.prices !== undefined) config.models.prices = readPrices(v, models.prices);
   if (raw.ladder !== undefined) {
