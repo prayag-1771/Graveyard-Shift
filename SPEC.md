@@ -747,6 +747,9 @@ Each target has `name`, `weight` (default 1) and its own units, Sonar project ke
   first-attempt kill rate overall, by writer, and with versus without a witness; median minutes per
   kill; dollars per kill; mutation score before and after per unit and overall (from rescore);
   restarts and the steps they resumed from; flaky tests.
+  In `results.md` the Restarts table follows the morning report's rule (section 13, "Keep it
+  short"): one row per restart, each job counted once, the first 3 named, then `and <n> more`;
+  `metrics.json` keeps the full list. On the first real night that table had one 51 KB row.
 - **Ablation** (`node src/cli.ts eval ablation --sample 20`): take 20 survivors at random (seeded),
   run each through the workflow twice in a scratch worktree, once with witness search and once
   without, with the same writer, and compare kill rates and attempts. Results go into
