@@ -106,10 +106,12 @@ flowchart LR
 1. **Scout.** SonarQube ranks the target's files by cognitive complexity and missing coverage.
 2. **Mutator.** Stryker plants every mutant it can in each unit and runs that unit's tests. Every
    mutant that survives becomes one `kill-mutant` job in an Omega work queue.
-3. **Hunter.** For each survivor, an Omega workflow of 8 steps, with a checkpoint after every step:
+3. **Hunter.** For each survivor, an Omega workflow with a checkpoint after every step:
    - **witness**: a prober agent looks for an input where the real code and the mutant give
      different answers, and the crew runs both versions to check it;
    - **triage**: an agent decides whether the mutant can be caught at all, or is equivalent;
+   - **recheck**: when tonight's tests in the unit's graveyard file may already catch it, Stryker
+     runs them against the mutant first, so no writer is spent on a mutant that is already dead;
    - **write**: Tirion writes one test into the unit's graveyard file. If that fails, an Omega
      writer tries, then a stronger model;
    - **verify** (programs only): only the graveyard file changed; the test passes the crew's test
@@ -192,12 +194,8 @@ The log then says what it found. These lines are from the first real night, whic
 12:02 system   lease expired on customParseFormat Regex at L3: queued again
 ```
 
-A job that had saved a step goes on from there, and the log says so:
-
-```
-15:36 system   picked up again from step 5 of 8 (write) for core EqualityOperator at L281
-```
-
+Once the stale lease has expired (45 seconds at most), the job that was killed goes on from its
+last saved step, and the log says `picked up again from step <n> of 9 (<step>) for <mutant>`.
 Finished steps are not run again, and no test is committed twice: each commit carries a `Mutant-Id:`
 trailer, and the crew checks for it before it commits.
 
@@ -289,7 +287,7 @@ src/cli.ts                      the commands
 src/night.ts                    the supervisor of one night: queue, leases, restarts
 src/workers.ts                  parallel workers, one git worktree each, and merging their branches
 src/finish.ts                   the morning: push, pull request, quality gate, report
-src/jobs/                       mutate-unit, kill-mutant (the 8 steps), rescore-unit
+src/jobs/                       mutate-unit, kill-mutant (the workflow above), rescore-unit
 src/agents/                     prober, triage, writers, reviewers, model lists, quotas
 src/engines/                    Stryker and mutmut behind one interface
 src/report/, src/eval/          the morning report, the flake sweep and metrics
