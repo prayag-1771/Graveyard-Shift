@@ -51,6 +51,8 @@ slept until 11:59. At 12:01 the stuck process was killed and the night was start
 its two stale leases, picked the jobs up from their last saved step, and ran untouched until 18:21.
 The morning report counts 6.6 hours of work and says that the machine slept from 07:35 to 11:59.
 
+[![The top of the first night's morning report](docs/images/morning-report.png)](runs/2026-12-23/morning-report.md)
+
 ### One of the 81
 
 dayjs prints `A` as `AM` or `PM` with `hour < 12 ? 'AM' : 'PM'`. Stryker changed it to
