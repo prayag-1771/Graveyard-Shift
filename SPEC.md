@@ -142,6 +142,12 @@ Steps:
    reason }`:
    1. `git status --porcelain` in the target shows changes only to graveyard files. Anything else
       is reverted, and the attempt fails with "writer touched <path>".
+   1a. Every test already committed in the graveyard file is still there, by name. A test the
+      writer dropped is put back from HEAD (its whole `test(...)` block, appended at the end), and
+      the log says `put back <n> earlier test(s) the writer dropped`. On the trial night a free
+      model rewrote the file without the earlier test 13 times in a row, and each cost an attempt.
+      Only when putting a test back makes the file fail to parse does the attempt fail, with
+      "writer removed an earlier test".
    2. The graveyard file passes against the original code three times in a row, once under each
       environment in `target.verifyEnv` (for dayjs, three time zones), so a test that depends on
       the machine's clock or time zone is rejected.
@@ -260,7 +266,10 @@ The model Tirion uses comes from `config.tirion` (`{ "providerProfile": "claude_
 
 **Omega writer** (`src/agents/omegaWriter.ts`): an Omega agent (`config.models.writer`, for
 example `google:gemini-3.5-flash`) with three tools, all limited to the target directory:
-`read_file(path)`, `write_graveyard_test(code)` (writes only the graveyard file), and
+`read_file(path)`, `add_graveyard_test(code)` (appends one or more new `test(...)` blocks to the
+graveyard file, creating it with the unit's imports in the style of the existing test file when it
+is missing; import lines in `code` that the file already has are dropped, new ones go at the top;
+it can never remove or change an earlier test), and
 `run_graveyard_test()` (runs only the graveyard file, returns pass/fail and output). `maxTurns`
 12, with `spendBudget` from config.
 
@@ -556,6 +565,12 @@ After **verify** passes, the **review** step runs, then **commit**.
    `tirion` is used up, a test written by an Omega writer goes to the Omega reviewer instead. When no
    reviewer is free at all, lint alone decides, and the commit body says `Review: skipped (no
    reviewer free)`. Verification already proved the test kills the mutant; review is about style.
+5. **When an answer is not readable.** A reviewer answer that is not the JSON above (no JSON, a
+   verdict other than `approve` or `revise`, or an empty answer) is tried once more on the same
+   model, then on the next model of the role, then on the other reviewer (Tirion or Omega). Only
+   when every reviewer gave no readable answer does lint alone decide, with `Review: skipped (no
+   readable verdict from <models tried>)` in the commit body. On the trial night a free model
+   answered in prose and the test was committed unreviewed on the first unreadable answer.
 
 ## 19. Parallel workers
 
@@ -565,10 +580,17 @@ process.
 - **Worktrees.** Worker `n` has a git worktree `work/target-w<n>` on branch
   `graveyard/night-<night>-w<n>`, created from the night branch, each with its own
   `node_modules` junction (Windows) or symlink to `work/target/node_modules`.
-- **Sharded queues.** Units are assigned to workers by `sha256(unit source path) mod workers`. Each
-  worker has its own queue file `runs/<night>/queue-w<n>.jsonl` for its `kill-mutant` jobs, so two
-  workers never touch the same graveyard file and need no locks. `mutate-unit` and `rescore-unit`
+- **Sharded queues.** Each unit belongs to one worker, so two workers never touch the same graveyard
+  file and need no locks. A unit is assigned when its scan finishes, to the worker with the fewest
+  `kill-mutant` jobs not yet done (ties: the lower worker number), and the assignment is recorded
+  atomically in `runs/<night>/assignments.json` before its jobs are enqueued; a restart reads that
+  file and never reassigns a unit. (Hashing the unit path, as first built, put both units of a
+  two-unit trial on one worker and left the other idle.) Each worker has its own queue file
+  `runs/<night>/queue-w<n>.jsonl` for its `kill-mutant` jobs. `mutate-unit` and `rescore-unit`
   jobs stay in the main queue and are run by the supervisor, one at a time.
+- **Idle workers.** A worker with nothing queued waits for the next assignment and logs
+  `worker w<n> idle` once per idle stretch; the night does not wrap up while any unit is still
+  being scanned.
 - **CPU.** Stryker concurrency for full runs is `stryker.concurrency`; single-mutant verify runs use
   `max(1, floor(stryker.concurrency / workers))`.
 - **Merging.** Every 30 minutes and at the end, the supervisor merges each worker branch into the

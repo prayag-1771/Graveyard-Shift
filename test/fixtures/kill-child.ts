@@ -7,7 +7,7 @@ import { countingModel, goodTest, triageReply } from "./kill-project.ts";
 import { projectConfig } from "./night-project.ts";
 
 const [dir, hang] = process.argv.slice(2) as [string, string?];
-const write = { content: "", toolCalls: [{ id: "w", name: "write_graveyard_test", arguments: { code: goodTest } }] };
+const write = { content: "", toolCalls: [{ id: "w", name: "add_graveyard_test", arguments: { code: goodTest } }] };
 
 await runNight({
   config: projectConfig(dir),

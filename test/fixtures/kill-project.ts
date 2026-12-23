@@ -27,6 +27,11 @@ const expect = (actual) => ({ toBe: (expected) => assert.strictEqual(actual, exp
 test("${testName}", () => expect(add(2, 3)).toBe(5));
 `;
 
+/** The file add_graveyard_test makes of goodTest: its imports, then the rest. */
+export const addedTest = goodTest.replace("\nconst test", "\n\nconst test");
+/** The same for a new file, which starts with the existing test file's imports. */
+export const newFile = `require('../src/math.js');\n${addedTest}`;
+
 export async function makeTarget(): Promise<string> {
   const dir = makeProject(["math"]);
   const configFile = path.join(dir, "graveyard.config.json");
@@ -70,7 +75,7 @@ const call = (name: string, args: Record<string, string>) => ({
 export const writerModel = (code = goodTest): ScriptedModel =>
   scriptedModel({
     id: "writer-model",
-    turns: [call("write_graveyard_test", { code }), call("run_graveyard_test", {}), "done"],
+    turns: [call("add_graveyard_test", { code }), call("run_graveyard_test", {}), "done"],
   });
 
 /** A model for child processes: it notes each call in models.txt. */

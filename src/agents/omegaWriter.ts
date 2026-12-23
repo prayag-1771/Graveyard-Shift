@@ -1,5 +1,5 @@
 // The Omega agent that writes a test into the graveyard file. See SPEC.md section 10.
-import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   agent,
@@ -10,6 +10,7 @@ import {
   type ToolDefinition,
   type TraceSink,
 } from "@future-agi/omega-core";
+import { newGraveyard, newTests, withTests, type Added } from "../tools/graveyardFile.ts";
 import { runTests } from "../tools/testRunner.ts";
 import { registryOf } from "./models.ts";
 
@@ -24,11 +25,15 @@ export interface WriteRequest {
   /** Relative to the target, with forward slashes. */
   graveyardFile: string;
   testCommand: string;
+  /** The unit's existing test file; a new graveyard file takes its imports. */
+  existingTestFile?: string;
 }
 
 const INSTRUCTIONS = `You write one test that catches a planted bug. Use read_file to look at the code,
-write_graveyard_test to write the graveyard file and run_graveyard_test to check that it passes.
-write_graveyard_test replaces the whole file: keep every test that is already in it.`;
+add_graveyard_test to add your test to the graveyard file and run_graveyard_test to check that it passes.
+add_graveyard_test appends: send only your new test(...) block and the imports it needs, never the tests
+that are already in the file. A new file gets the imports of the existing test file. To correct your own
+test, call add_graveyard_test again with the same test name.`;
 
 /** The absolute path of `file`, which must lie inside `root` and outside its .git directory. */
 export function insideTarget(root: string, file: string): string {
@@ -46,7 +51,17 @@ export function insideTarget(root: string, file: string): string {
   return absolute;
 }
 
-export function writerTools({ targetDir, graveyardFile, testCommand }: WriteRequest): ToolDefinition[] {
+export function writerTools({ targetDir, graveyardFile, testCommand, existingTestFile }: WriteRequest): ToolDefinition[] {
+  const file = path.resolve(targetDir, graveyardFile);
+  /** The file as it was before this writer's first test; what it added since may be replaced by it. */
+  let base: string | undefined;
+  let added: Added[] = [];
+  const readBase = () => {
+    if (existsSync(file)) return readFileSync(file, "utf8");
+    if (existingTestFile === undefined || !existsSync(path.resolve(targetDir, existingTestFile))) return "";
+    const existing = readFileSync(path.resolve(targetDir, existingTestFile), "utf8");
+    return newGraveyard(existing, existingTestFile, graveyardFile);
+  };
   return [
     {
       name: "read_file",
@@ -55,16 +70,20 @@ export function writerTools({ targetDir, graveyardFile, testCommand }: WriteRequ
       execute: async (args) => readFileSync(insideTarget(targetDir, String(args.path)), "utf8").slice(0, MAX_READ_CHARS),
     },
     {
-      name: "write_graveyard_test",
-      description: `Replace the content of ${graveyardFile}, the only file you may write.`,
+      name: "add_graveyard_test",
+      description: `Append new test(...) blocks to ${graveyardFile}, the only file you may write.`,
       inputSchema: { type: "object", properties: { code: { type: "string" } }, required: ["code"] },
       execute: async (args) => {
         if (typeof args.code !== "string" || args.code.trim() === "") throw new Error("code is empty");
-        const file = path.resolve(targetDir, graveyardFile);
+        base ??= readBase();
+        const next = newTests(base, args.code);
+        // A test sent again, and anything without a test, gives way to what is sent now.
+        added = added.filter((each) => each.names.length > 0 && !each.names.some((name) => next.names.includes(name)));
+        added.push(next);
         mkdirSync(path.dirname(file), { recursive: true });
-        writeFileSync(`${file}.tmp`, args.code);
+        writeFileSync(`${file}.tmp`, withTests(base, added));
         renameSync(`${file}.tmp`, file);
-        return `wrote ${graveyardFile}`;
+        return `added to ${graveyardFile}`;
       },
     },
     {

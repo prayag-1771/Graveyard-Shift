@@ -1,22 +1,17 @@
 // Parallel workers: sharded queues, one git worktree each, and merging their branches. SPEC.md section 19.
-import { createHash } from "node:crypto";
 import { existsSync, lstatSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import type { WorkQueue, WorkQueueItem } from "@future-agi/omega-core/harness-os-process-queue";
 import type { UnitConfig } from "./config.ts";
 import type { NightLog } from "./log.ts";
-import { openQueue } from "./queue.ts";
+import { readJson, writeJson } from "./night.ts";
+import { openQueue, unitOf } from "./queue.ts";
 import { excludeFromGit, git, resetFile } from "./tools/git.ts";
 
 export const MERGE_EVERY_MS = 30 * 60_000;
 /** How the log line of a failed merge starts; the report looks for it. */
 export const MERGE_FAILED = "could not merge ";
 const WORKTREE_TIMEOUT_MS = 10 * 60_000;
-
-/** The worker that does this unit's mutants: sha256(unit source path) mod workers. */
-export function shardOf(source: string, workers: number): number {
-  return Number(BigInt(`0x${createHash("sha256").update(source).digest("hex")}`) % BigInt(workers));
-}
 
 export const workerDir = (targetDir: string, worker: number) => `${targetDir}-w${worker}`;
 export const workerBranch = (nightBranch: string, worker: number) => `${nightBranch}-w${worker}`;
@@ -29,6 +24,8 @@ export interface NightQueues {
   all: WorkQueue[];
   /** All of them as one: it lists every job, and puts a new one in the queue it belongs to. */
   view: WorkQueue;
+  /** The worker that does this unit's mutants; a unit without one is assigned now, for the night. */
+  workerOf(source: string): number;
 }
 
 export function openQueues(
@@ -40,6 +37,22 @@ export function openQueues(
   const shards = Array.from({ length: workers }, (_, worker) => openQueue(nightDir, { ...options, worker }));
   const all = [main, ...shards];
   const list: WorkQueue["list"] = (filter) => all.flatMap((queue) => queue.list(filter));
+  const file = path.join(nightDir, "assignments.json");
+  const workerOf = (source: string) => {
+    // No await from here to the write, so two cannot assign at once.
+    const assigned = readJson<Record<string, number>>(file) ?? {};
+    if (Object.hasOwn(assigned, source)) return assigned[source]!;
+    // Jobs already queued, by a night begun before assignments were kept, stay where they are.
+    let worker = shards.findIndex((queue) => queue.list().some((item) => unitOf(item).source === source));
+    if (worker < 0) {
+      const open = shards.map(
+        (queue) => queue.list().filter((item) => item.state === "queued" || item.state === "leased").length,
+      );
+      worker = open.indexOf(Math.min(...open));
+    }
+    writeJson(file, { ...assigned, [source]: worker });
+    return worker;
+  };
   const view: WorkQueue = {
     ...main,
     list,
@@ -47,16 +60,12 @@ export function openQueues(
     enqueue: (input) => {
       if (input.kind !== "kill-mutant") return main.enqueue(input);
       const { source } = input.payload!.unit as unknown as UnitConfig;
-      return shards[shardOf(source, workers)]!.enqueue(input);
+      return shards[workerOf(source)]!.enqueue(input);
     },
     close: () => all.forEach((queue) => queue.close?.()),
   };
-  return { main, shards, all, view };
+  return { main, shards, all, view, workerOf };
 }
-
-/** Whether a job of the main queue is this worker's: only a night begun without shards has kills there. */
-export const inShard = (item: WorkQueueItem, worker: number, workers: number) =>
-  shardOf((item.payload.unit as unknown as UnitConfig).source, workers) === worker;
 
 const branchExists = async (repo: string, branch: string) =>
   (await git(repo, ["for-each-ref", "--format=%(refname)", `refs/heads/${branch}`])) !== "";

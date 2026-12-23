@@ -17,7 +17,7 @@ import { projectConfig } from "./fixtures/night-project.ts";
 import { allJobs } from "./fixtures/night-project.ts";
 
 const busy = () => new Error("503 UNAVAILABLE: This model is currently experiencing high demand");
-const write = { content: "", toolCalls: [{ id: "w", name: "write_graveyard_test", arguments: { code: goodTest } }] };
+const write = { content: "", toolCalls: [{ id: "w", name: "add_graveyard_test", arguments: { code: goodTest } }] };
 
 test("every form of outage is recognised", () => {
   const outages: unknown[] = [

@@ -32,7 +32,7 @@ const daily = (delay = "44139s") =>
 const perMinute = (delay: number) =>
   new Error(`429 RESOURCE_EXHAUSTED {"quotaId": "GenerateRequestsPerMinute", "retryDelay": "${delay}s"}`);
 
-const write = { content: "", toolCalls: [{ id: "w", name: "write_graveyard_test", arguments: { code: goodTest } }] };
+const write = { content: "", toolCalls: [{ id: "w", name: "add_graveyard_test", arguments: { code: goodTest } }] };
 
 /** A model that answers from a list; an Error in it is thrown. "done" once the list is empty. */
 function model(id: string, ...replies: (Error | ReturnType<typeof triageReply> | typeof write | string)[]): ScriptedModel {

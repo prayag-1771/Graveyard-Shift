@@ -37,7 +37,6 @@ import { prioritize, rankBySonar, SonarClient, type FileMeasures, type Priority 
 import { mutantKey, type Mutant, type Score } from "./tools/stryker.ts";
 import { buildTestCommand } from "./tools/testRunner.ts";
 import {
-  inShard,
   MERGE_EVERY_MS,
   mergeWorkers,
   openQueues,
@@ -533,6 +532,8 @@ interface Lane {
   /** The running job, and the queue it was leased from. */
   job?: Promise<void>;
   held?: WorkQueue;
+  /** A worker that has said it is waiting for a unit, until it gets a job. */
+  idle?: boolean;
 }
 
 /** The supervisor takes the main queue; worker n takes its own, in its own worktree. */
@@ -552,7 +553,8 @@ function makeLanes(
     kinds: ["kill-mutant"],
     sources: [
       { queue: queues.shards[worker]!, accepts: selected },
-      { queue: queues.main, accepts: (item) => selected(item) && inShard(item, worker, dirs.length) },
+      // Only a night begun without worker queues has kills here.
+      { queue: queues.main, accepts: (item) => selected(item) && queues.workerOf(unitOf(item).source) === worker },
     ],
   }));
   return [supervisor, ...workers];
@@ -621,6 +623,7 @@ async function drain(
         waitLogged = false;
         const handler = options.handlers[job.item.kind as JobKind]!;
         lane.held = source.queue;
+        lane.idle = false;
         lane.job = runJob(job, source.queue, handler, lane.context, options, deferLogged).finally(() => {
           lane.job = undefined;
           lane.held = undefined;
@@ -640,6 +643,19 @@ async function drain(
             .filter((item) => allowed(lane).some((kind) => kind === item.kind) && source.accepts(item)),
         ),
       );
+
+    if (!wrappingUp && options.handlers["kill-mutant"] && (running.length > 0 || pending.length > 0)) {
+      for (const [worker, lane] of lanes.slice(1).entries()) {
+        const queued = lane.sources.some((source) =>
+          source.queue
+            .list()
+            .some((item) => item.kind === "kill-mutant" && ["queued", "leased"].includes(item.state) && source.accepts(item)),
+        );
+        if (lane.job || lane.idle || queued) continue;
+        lane.idle = true;
+        log.log("system", `worker w${worker} idle`);
+      }
+    }
 
     if (running.length === 0 && pending.length === 0) {
       // The rescoring runs on the night branch, so the workers' tests must be on it.

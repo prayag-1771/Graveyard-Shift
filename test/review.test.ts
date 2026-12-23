@@ -12,7 +12,7 @@ import type { NightContext } from "../src/night.ts";
 import { enqueueKillMutant, openQueue } from "../src/queue.ts";
 import { git, status } from "../src/tools/git.ts";
 import { codeOnly, graveyardBlocks, lintAddedTests, type LintContext } from "../src/tools/testLint.ts";
-import { goodTest, graveyardFile, makeTarget, mutant, testName, triageModel, unit, writerModel } from "./fixtures/kill-project.ts";
+import { goodTest, graveyardFile, makeTarget, mutant, newFile, testName, triageModel, unit, writerModel } from "./fixtures/kill-project.ts";
 import { projectConfig } from "./fixtures/night-project.ts";
 
 const context: LintContext = { existingTest: "import dayjs from '../../src'\n", clockNames: ["dayjs", "moment"] };
@@ -241,7 +241,7 @@ test("a review put off by an outage commits the verified test later", async (t) 
   const unused = writerModel();
   assert.equal((await run({ writerModel: unused, reviewerModel: flaky }))?.verdict, "killed");
   assert.equal(unused.calls, 0);
-  assert.equal(readFileSync(path.join(targetDir, graveyardFile), "utf8"), goodTest);
+  assert.equal(readFileSync(path.join(targetDir, graveyardFile), "utf8"), newFile);
   assert.equal(await commits(), 2);
 });
 
@@ -261,6 +261,35 @@ test("a put-off review starts over when the graveyard file has moved on", async 
   const again = writerModel();
   await run({ writerModel: again, reviewerModel: reviewer(reply("approve")) });
   assert.ok(again.calls > 0);
+});
+
+test("an unreadable answer is asked again, then the next model, then the other reviewer", async (t) => {
+  const { config, run, body } = await setup(t);
+  config.models.reviewer = ["test:a", "test:b"];
+  const asked: string[] = [];
+  const createModel = (name: string) =>
+    functionModel({ id: name, respond: () => (asked.push(name), name === "test:a" ? "Looks good to me." : "") });
+  assert.equal((await run({ createModel, tirion: standIn("prose") }))?.verdict, "killed");
+  // Two tries each; for an empty answer Omega itself calls the model twice in a try.
+  assert.deepEqual(asked, ["test:a", "test:a", "test:b", "test:b", "test:b", "test:b"]);
+  assert.match(await body(), /^Review: skipped \(no readable verdict from tirion, test:a, test:b\)$/m);
+});
+
+test("a second try that answers is the review", async (t) => {
+  const { run, body } = await setup(t);
+  const omega = reviewer("prose", reply("approve"));
+  assert.equal((await run({ reviewerModel: omega }))?.verdict, "killed");
+  assert.equal(omega.calls, 2);
+  assert.doesNotMatch(await body(), /Review/);
+});
+
+test("after unreadable Omega answers a Tirion-written test goes to the other reviewer", async (t) => {
+  const { config, run, body } = await setup(t);
+  config.writer = "tirion";
+  const omega = reviewer("prose");
+  assert.equal((await run({ tirion: standIn("ok"), reviewerModel: omega }))?.verdict, "killed");
+  assert.equal(omega.calls, 2);
+  assert.doesNotMatch(await body(), /Review/);
 });
 
 test("the reviewer is an optional role, and tirion is not one of its models", () => {

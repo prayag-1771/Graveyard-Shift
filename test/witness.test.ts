@@ -43,7 +43,7 @@ function model(id: string, ...replies: (string | ReturnType<typeof triageReply> 
   return Object.assign(scripted, { asked: () => scripted.requests.map((r) => JSON.stringify(r.messages)) });
 }
 
-const write = { content: "", toolCalls: [{ id: "w", name: "write_graveyard_test", arguments: { code: goodTest } }] };
+const write = { content: "", toolCalls: [{ id: "w", name: "add_graveyard_test", arguments: { code: goodTest } }] };
 const writer = () => model("writer-model", write, "done");
 
 async function setup(t: TestContext) {

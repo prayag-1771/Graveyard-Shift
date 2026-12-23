@@ -18,7 +18,7 @@ test("a rate limit defers the job without using an attempt, and is logged once a
   const dir = await makeTarget();
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
   const triage = scriptedModel({ id: "triage-model", turns: [limit(), triageReply("killable")] });
-  const write = { content: "", toolCalls: [{ id: "w", name: "write_graveyard_test", arguments: { code: goodTest } }] };
+  const write = { content: "", toolCalls: [{ id: "w", name: "add_graveyard_test", arguments: { code: goodTest } }] };
   const writer = scriptedModel({ id: "writer-model", turns: [limit(), limit(), write, "done"] });
   const job = killMutantJob({ triageModel: triage, writerModel: writer, runMutant: async () => "Killed" });
   const nightDirs = () => path.join(dir, "runs", listNights(path.join(dir, "runs"))[0]!);

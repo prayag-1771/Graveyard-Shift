@@ -34,6 +34,7 @@ import { graveyardPath } from "../state/hashes.ts";
 import { changedPaths, commitFile, findCommitByTrailer, git, resetFile } from "../tools/git.ts";
 import { readEvidence, runProbe, writeEvidence, type Witness } from "../tools/probe.ts";
 import { commandLine, mutantKey, runSingleMutant, type Mutant } from "../tools/stryker.ts";
+import { parses, putBack } from "../tools/graveyardFile.ts";
 import { lintAddedTests } from "../tools/testLint.ts";
 import { runUnderEnvs } from "../tools/testRunner.ts";
 
@@ -375,6 +376,7 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
         targetDir,
         graveyardFile,
         testCommand,
+        existingTestFile: unit.tests[0]!,
       };
       const attempt = item.attempts + 1;
       const ladder = ladderOf(config);
@@ -411,7 +413,7 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       const written = args.content as unknown as { skipped: boolean; reason: string };
       if (written.skipped) return { skipped: true, reason: written.reason };
       const file = path.join(targetDir, graveyardFile);
-      const testCode = readText(file);
+      let testCode = readText(file);
       const fail = (reason: string): Verdict => ({ skipped: false, ok: false, reason, testCode });
 
       // Stryker's own leftovers are not the writer's work.
@@ -423,9 +425,20 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
 
       const before = await committedText(targetDir, graveyardFile);
       if (testCode === "" || testCode === before) return fail("writer added no test");
+      const restored = putBack(before, testCode);
+      if (restored.dropped.length > 0) {
+        const scratch = path.join(nightDir, `parse-${hash}`);
+        if (!(await parses(restored.code, scratch, /\.[cm]?tsx?$/.test(graveyardFile)))) {
+          return fail(`writer removed an earlier test: ${restored.dropped.join(", ")}`);
+        }
+        testCode = restored.code;
+        writeFileSync(file, testCode);
+        log.log("hunter", `put back ${restored.dropped.length} earlier test(s) the writer dropped`, {
+          key,
+          tests: restored.dropped,
+        });
+      }
       const names = testNames(testCode);
-      const lost = testNames(before).filter((name) => !names.includes(name));
-      if (lost.length > 0) return fail(`writer removed an earlier test: ${lost.join(", ")}`);
 
       const runs = await runUnderEnvs(
         { cwd: targetDir, testCommand, tests: [graveyardFile], timeoutMs: TEST_TIMEOUT_MS },
@@ -501,23 +514,61 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
           const request = { question, graveyardFile, targetDir };
           return (await tirionReviewer(request, config, tirionOptions)).finalText;
         });
-      const askOmega = () =>
-        onModels("reviewer", omega, async (model, spendBudget) => {
+      const askOmega = (names: string[]) =>
+        onModels("reviewer", names, async (model, spendBudget) => {
           // Spend is counted in generate(), so calls must not stream.
           const runtime = new OmegaRuntime({ ...traced, providers: registryOf(model), spendBudget, streaming: "off" });
-          return String((await runtime.run(reviewerAgent(model.id).spec, { input: question, sessionId })).content);
+          try {
+            return String((await runtime.run(reviewerAgent(model.id).spec, { input: question, sessionId })).content);
+          } catch (error) {
+            // Omega fails a run that answered nothing; here that is an unreadable answer.
+            if (/no user-visible content/i.test((error as Error).message)) return "";
+            throw error;
+          }
         });
 
       let answer: Review | undefined;
-      let skipped = "no reviewer free";
-      for (const ask of [...(tirion ? [askTirion] : []), ...(omega.some(free) ? [askOmega] : [])]) {
-        const reply = await ask();
-        if (reply === undefined) continue;
-        answer = parseReview(reply);
-        if (answer) break;
-        skipped = "no readable verdict";
+      /** Those that answered, but not with a verdict. */
+      const unreadable: string[] = [];
+      /** Each gets a second try before the next is asked. */
+      const askTwice = async (name: () => string, ask: () => Promise<string | undefined>, again = ask) => {
+        for (const each of [ask, again]) {
+          const reply = await each();
+          if (reply === undefined) return;
+          answer = parseReview(reply);
+          if (answer) return;
+          if (!unreadable.includes(name())) unreadable.push(name());
+          log.log("hunter", `unreadable review of ${label} from ${name()}`, { key, reply: reply.slice(0, 500) });
+        }
+      };
+      const tirionTurn = () => askTwice(() => "tirion", askTirion);
+      const omegaTurns = async () => {
+        let rest = omega;
+        while (!answer && rest.some(free)) {
+          // A model that could not be used is no longer free, so afterwards this is the one that answered.
+          const name = () => rest.find(free) ?? rest[0]!;
+          let used = name();
+          await askTwice(
+            () => used,
+            async () => {
+              const reply = await askOmega(rest);
+              used = name();
+              return reply;
+            },
+            () => askOmega([used]),
+          );
+          rest = rest.slice(rest.indexOf(used) + 1);
+        }
+      };
+
+      if (tirion) await tirionTurn();
+      if (!answer) await omegaTurns();
+      // A test Tirion wrote goes back to it only when no Omega reviewer could be understood.
+      if (!answer && !tirion && unreadable.length > 0 && readWriterRecord(nightDir, key).writer === "tirion") {
+        if ((options.tirion?.command ?? findTirion(config.env)) !== undefined && quota.isFree("tirion")) await tirionTurn();
       }
       if (!answer) {
+        const skipped = unreadable.length > 0 ? `no readable verdict from ${unreadable.join(", ")}` : "no reviewer free";
         log.log("hunter", `review skipped for ${label}: ${skipped}`, { key });
         return { ...verdict, note: `Review: skipped (${skipped})` };
       }

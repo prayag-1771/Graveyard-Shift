@@ -26,6 +26,8 @@ import {
   triageModel,
   unit,
   writerModel,
+  addedTest,
+  newFile,
 } from "./fixtures/kill-project.ts";
 import { projectConfig } from "./fixtures/night-project.ts";
 import { allJobs } from "./fixtures/night-project.ts";
@@ -148,7 +150,7 @@ test("a writer that edits a source file is reverted, and the next writer hears w
   assert.equal((await commits()).length, 1);
   const [failure] = JSON.parse(text(`attempts/${keyHash(key)}.json`));
   assert.equal(failure.attempt, 1);
-  assert.equal(failure.testCode, goodTest);
+  assert.equal(failure.testCode, newFile);
 
   const next = writerModel();
   await run({ triageModel: triageModel(), writerModel: next });
@@ -251,7 +253,7 @@ test("the writer on a real provider stays under its limit and reports its spend"
   const toolCall = {
     id: "c1",
     type: "function",
-    function: { name: "write_graveyard_test", arguments: JSON.stringify({ code: goodTest }) },
+    function: { name: "add_graveyard_test", arguments: JSON.stringify({ code: goodTest }) },
   };
   const price = { inputPerMillionUsd: 1, outputPerMillionUsd: 10 };
 
@@ -268,7 +270,7 @@ test("the writer on a real provider stays under its limit and reports its spend"
       spendPolicy(real, priced, 5),
     );
     assert.equal(replies.length, 0);
-    assert.equal(readFileSync(path.join(targetDir, graveyardFile), "utf8"), goodTest);
+    assert.equal(readFileSync(path.join(targetDir, graveyardFile), "utf8"), addedTest);
     assert.equal(spent.toFixed(4), priced ? "0.0040" : "0.0000");
   }
 

@@ -29,6 +29,10 @@ process.stdin.on("end", () => {
     process.stdout.write(result("failed"));
     process.exit(1);
   }
+  if (review && mode === "prose") {
+    process.stdout.write(result("completed", { final_text: "The test looks fine." }));
+    return;
+  }
   if (review) {
     const verdict = mode === "revise" || mode === "sonar" ? "revise" : "approve";
     const notes = verdict === "revise" ? "name the bug" : "";

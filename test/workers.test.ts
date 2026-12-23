@@ -14,10 +14,10 @@ import { enqueueKillMutant } from "../src/queue.ts";
 import { writeMorningReport } from "../src/report/morningReport.ts";
 import { commitFile, git, status } from "../src/tools/git.ts";
 import { applyMutant, restoreLeftovers } from "../src/tools/mutantPatch.ts";
-import { mergeWorkers, openQueues, setupWorktrees, shardOf, workerDir } from "../src/workers.ts";
+import { mergeWorkers, openQueues, setupWorktrees, workerDir } from "../src/workers.ts";
 import { makeTarget, mutant } from "./fixtures/kill-project.ts";
 import { allJobs, projectConfig } from "./fixtures/night-project.ts";
-import { mathUnit, workerHandlers } from "./fixtures/workers-project.ts";
+import { mathUnit, otherUnit, workerHandlers } from "./fixtures/workers-project.ts";
 
 const NIGHT = { prefix: "graveyard/night-", name: "2026-12-23" };
 const NIGHT_BRANCH = "graveyard/night-2026-12-23";
@@ -39,14 +39,48 @@ async function setup(t: TestContext) {
   return { dir, targetDir, nightDir, night, log, subjects };
 }
 
-test("shard assignment is stable", () => {
-  // Fixed values: a restart, also on another machine, must give a unit to the same worker.
-  assert.deepEqual(
-    ["src/math.js", "src/other.js", "src/plugin/duration/index.js"].map((source) => shardOf(source, 2)),
-    [1, 0, 0],
-  );
-  assert.equal(shardOf("src/math.js", 1), 0);
-  for (let i = 0; i < 20; i++) assert.ok(shardOf(`src/${i}.js`, 3) < 3);
+test("two units go to two different workers, and a restart does not move them", async (t) => {
+  const { nightDir } = await setup(t);
+  mkdirSync(nightDir, { recursive: true });
+  const file = path.join(nightDir, "assignments.json");
+  const first = openQueues(nightDir, 2);
+  enqueueKillMutant(first.view, mathUnit, mutant, "normal");
+  enqueueKillMutant(first.view, otherUnit, { ...mutant, file: otherUnit.source }, "normal");
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { [mathUnit.source]: 0, [otherUnit.source]: 1 });
+  assert.deepEqual(first.shards.map((queue) => queue.list().length), [1, 1]);
+  first.view.close?.();
+  const saved = readFileSync(file, "utf8");
+
+  const second = openQueues(nightDir, 2);
+  // Worker 1 now has the fewest jobs open, but a unit stays where it was.
+  const job = second.shards[1]!.lease("w")!;
+  second.shards[1]!.complete(job.leaseId);
+  enqueueKillMutant(second.view, mathUnit, { ...mutant, replacement: "a * b" }, "normal");
+  assert.equal(second.workerOf(mathUnit.source), 0);
+  assert.equal(second.workerOf(otherUnit.source), 1);
+  assert.equal(readFileSync(file, "utf8"), saved);
+  // A new unit goes to the worker with the fewest jobs not yet done.
+  assert.equal(second.workerOf("src/third.js"), 1);
+  second.view.close?.();
+});
+
+test("an idle worker says so once and takes the unit of a later scan", async (t) => {
+  const { night, log } = await setup(t);
+  const idle = (worker: number) => log().match(new RegExp(`worker w${worker} idle`, "g"))?.length ?? 0;
+  const kills: (number | undefined)[] = [];
+  await night({
+    "mutate-unit": async (item, { queue }) => {
+      await sleep(300);
+      assert.deepEqual([idle(0), idle(1)], [1, 1]);
+      for (const replacement of ["a - b", "a * b"]) {
+        enqueueKillMutant(queue, mathUnit, { ...mutant, replacement }, item.priority);
+      }
+    },
+    "kill-mutant": async (_item, { worker }) => void kills.push(worker),
+  });
+  assert.deepEqual(kills, [0, 0]);
+  // Worker 1 had nothing all along, however often the others finished something.
+  assert.equal(idle(1), 1);
 });
 
 test("workers is optional, and a positive integer", () => {
@@ -65,7 +99,7 @@ test("a kill-mutant job goes to its worker's queue, and the view lists every que
     assert.equal(enqueueKillMutant(queues.view, mathUnit, mutant, "normal"), i === 0);
   }
   assert.equal(queues.main.list().length, 0);
-  assert.equal(queues.shards[shardOf(mathUnit.source, 2)]!.list().length, 1);
+  assert.equal(queues.shards[queues.workerOf(mathUnit.source)]!.list().length, 1);
   assert.equal(queues.view.size(), 1);
   queues.view.close?.();
   assert.equal(allJobs(nightDir).list().length, 1);
@@ -76,9 +110,9 @@ test("two workers commit to their own branches, side by side, and the merge has 
   assert.equal(await night(workerHandlers(dir, { together: true })), "finished");
 
   const seen = readFileSync(path.join(dir, "workers.txt"), "utf8").trim().split("\n").sort();
-  assert.deepEqual(seen, [`0 ${NIGHT_BRANCH}-w0 other`, `1 ${NIGHT_BRANCH}-w1 math`]);
-  assert.deepEqual(await subjects(`${NIGHT_BRANCH}-w0`, "--not", "main"), ["kill other"]);
-  assert.deepEqual(await subjects(`${NIGHT_BRANCH}-w1`, "--not", "main"), ["kill math"]);
+  assert.deepEqual(seen, [`0 ${NIGHT_BRANCH}-w0 math`, `1 ${NIGHT_BRANCH}-w1 other`]);
+  assert.deepEqual(await subjects(`${NIGHT_BRANCH}-w0`, "--not", "main"), ["kill math"]);
+  assert.deepEqual(await subjects(`${NIGHT_BRANCH}-w1`, "--not", "main"), ["kill other"]);
   assert.deepEqual((await subjects("--no-merges", "main..HEAD")).sort(), ["kill math", "kill other"]);
   assert.equal((await subjects("--merges", "HEAD")).length, 2);
   assert.doesNotMatch(log(), /could not merge/);

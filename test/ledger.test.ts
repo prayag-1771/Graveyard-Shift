@@ -117,7 +117,7 @@ test("attempts 1 to 3 go up the ladder, and the writer and cost are recorded", a
   const writes = (id: string) =>
     scriptedModel({
       id,
-      turns: [{ content: "", usage, toolCalls: [{ id: "w", name: "write_graveyard_test", arguments: { code: goodTest } }] }, "done"],
+      turns: [{ content: "", usage, toolCalls: [{ id: "w", name: "add_graveyard_test", arguments: { code: goodTest } }] }, "done"],
     });
   const writer = writes("plain");
   const strong = writes("strong");
