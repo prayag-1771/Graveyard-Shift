@@ -139,6 +139,12 @@ Steps:
    same as the original for every input. When triage says equivalent, steps 4 to 6 return
    `{ skipped: true }` and the job completes with that verdict. `NoCoverage` mutants skip triage
    (they are always killable).
+3a. **already killed?** (tool step) When the unit's graveyard file has new commits since the unit was
+   scanned, run the single-mutant Stryker run against the committed file first. If the mutant is
+   killed, the job completes as `killed` with `by: <the committed test names that fail on it>` and
+   no new test or commit; the log says `already killed by tonight's tests: <name>`, and the report
+   lists it with those tests. On the first real night eight mutants of one regex on duration line
+   12 each got their own writer run, and some of them may have been caught by earlier tests.
 4. **write** (tool step): first reset the graveyard file to its last committed state (delete it if
    it was never committed), so a killed writer leaves no half-written test. Then call the writer
    (section 10). The writer adds one `test(...)` block named
