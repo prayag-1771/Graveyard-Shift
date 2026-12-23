@@ -119,7 +119,7 @@ test("the report has every section, in order, with the night's numbers", (t) => 
     "- End: 2026-12-23 04:00",
     "- Hours worked: 2.0",
     "- Restarts: 1",
-    "- Restarted at 2026-12-23 03:00: resumed from step 6 of 8 (verify) for a ConditionalExpression at L20",
+    "- Restarted at 2026-12-23 03:00: resumed 1 job(s) from their last saved step: a ConditionalExpression at L20 (step 6 of 8, verify)",
     "- Mutant jobs: 2 killed, 4 equivalent, 1 dead, 1 not finished",
     "- All jobs: 8 done, 1 dead, 1 not finished",
     "- Stopped part way: a ConditionalExpression at L50:1 (next: step 7, verify)",
@@ -137,6 +137,57 @@ test("the report has every section, in order, with the night's numbers", (t) => 
   }
   assert.match(md, /Model spend: \$1\.25 of \$5\.00/);
   assert.doesNotMatch(md, /b: cognitive complexity/);
+});
+
+/** A night with these log messages, and a checkpoint for one mutant per entry of `stopped`. */
+function shortNight(t: TestContext, messages: string[], stopped: string[] = []) {
+  const dir = makeProject(["a", "b"]);
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  const nightDir = path.join(dir, "runs", "2026-12-23");
+  mkdirSync(path.join(nightDir, "checkpoints"), { recursive: true });
+  const queue = openQueue(nightDir);
+  for (const [i, name] of stopped.entries()) {
+    enqueueKillMutant(queue, unit(name), mutant(name, i + 1), "normal");
+    const file = `${keyHash(mutantKey(mutant(name, i + 1)))}.json`;
+    writeFileSync(path.join(nightDir, "checkpoints", file), JSON.stringify({ nextNodeIds: ["verify"] }));
+  }
+  queue.close?.();
+  const time = new Date(2026, 11, 23, 3, 0).toISOString();
+  const events = messages.map((message) => JSON.stringify({ time, agent: "system", message }));
+  writeFileSync(path.join(nightDir, "events.jsonl"), events.join("\n"));
+  const files = writeMorningReport(nightDir, projectConfig(dir));
+  return { md: readFileSync(files.markdown, "utf8"), html: readFileSync(files.html, "utf8") };
+}
+
+test("a restart is one line that counts each resumed job once and names the first three", (t) => {
+  const resumed = (line: number) => `picked up again from step 5 of 8 (write) for a Regex at L${line}:1`;
+  const again = Array.from({ length: 50 }, () => resumed(1));
+  const { md, html } = shortNight(t, ["restart: 0 done", ...again, ...[2, 3, 4, 5, 6].map(resumed)]);
+  const named = [1, 2, 3].map((line) => `a Regex at L${line}:1 (step 5 of 8, write)`).join("; ");
+  const expected = `Restarted at 2026-12-23 03:00: resumed 6 job(s) from their last saved step: ${named}; and 3 more`;
+  assert.deepEqual(md.match(/^- Restarted at .*$/gm), [`- ${expected}`]);
+  assert.ok(html.includes(`<li>${expected}</li>`), html);
+  assert.doesNotMatch(md, /L4:1/);
+});
+
+test("a restart with nothing to resume says so", (t) => {
+  const { md } = shortNight(t, ["restart: 0 done"]);
+  assert.ok(md.includes("- Restarted at 2026-12-23 03:00: no step to resume\n"), md);
+});
+
+test("more than five jobs stopped part way are one line, counted by unit", (t) => {
+  const { md, html } = shortNight(t, [], ["a", "a", "a", "b", "b", "b", "b"]);
+  const expected = "Stopped part way, saved for the next night: 7 mutant(s): b 4, a 3";
+  assert.deepEqual(md.match(/^- Stopped part way.*$/gm), [`- ${expected}`]);
+  assert.ok(html.includes(`<li>${expected}</li>`), html);
+});
+
+test("two jobs stopped part way keep a line each", (t) => {
+  const { md } = shortNight(t, [], ["a", "b"]);
+  assert.deepEqual(md.match(/^- Stopped part way.*$/gm)?.sort(), [
+    "- Stopped part way: a ConditionalExpression at L1:1 (next: step 7, verify)",
+    "- Stopped part way: b ConditionalExpression at L2:1 (next: step 7, verify)",
+  ]);
 });
 
 test("a unit scanned with every mutant already killed counts, with its baseline as the score after", (t) => {

@@ -86,7 +86,7 @@ function timeline(events: Event[], sleeps: Sleep[]) {
   // The report's own events are left out, so that rebuilding it later gives the same times.
   // Nor does the line a process logs before it knows it is a restart: it would count the downtime.
   const work = events.filter((event) => !event.note && event.agent !== "report" && !event.message.startsWith("tracing to "));
-  const restarts: { at: number; resumed: string[] }[] = [];
+  const restarts: { at: number; resumed: Set<string> }[] = [];
   let worked = 0;
   /** The time of a stretch the process was up, without what the machine slept of it. */
   const awake = (from: number, to: number) =>
@@ -99,10 +99,11 @@ function timeline(events: Event[], sleeps: Sleep[]) {
       // The time the process was down is not time worked.
       worked += awake(segmentStart, previous);
       segmentStart = at;
-      restarts.push({ at, resumed: [] });
+      restarts.push({ at, resumed: new Set() });
     }
     const resumed = RESUMED.exec(event.message)?.[1];
-    if (resumed) restarts.at(-1)?.resumed.push(resumed);
+    // A job logged again at the same step is the same job; a set keeps the order they first resumed.
+    if (resumed) restarts.at(-1)?.resumed.add(resumed.replace(/^(step \d+ of \d+) \((\w+)\) for (.*)$/, "$3 ($1, $2)"));
     previous = at;
   }
   if (work.length === 0) return undefined;
@@ -117,19 +118,43 @@ const shorten = (text: string) => {
   return line.length > ERROR_CHARS ? `${line.slice(0, ERROR_CHARS)}...` : line;
 };
 
-/** Mutants with a checkpoint: stopped part way through. */
-function unfinished(nightDir: string, items: readonly WorkQueueItem[]): string[] {
+/** How many restart or part-way jobs are named before they are only counted. */
+const NAMED_RESUMED = 3;
+const NAMED_UNFINISHED = 5;
+
+function restartLine({ at, resumed }: { at: number; resumed: Set<string> }): string {
+  const start = `Restarted at ${dateTime(at)}: `;
+  if (resumed.size === 0) return `${start}no step to resume`;
+  const named = [...resumed].slice(0, NAMED_RESUMED).join("; ");
+  const more = resumed.size > NAMED_RESUMED ? `; and ${resumed.size - NAMED_RESUMED} more` : "";
+  return `${start}resumed ${resumed.size} job(s) from their last saved step: ${named}${more}`;
+}
+
+/** Mutants with a checkpoint, stopped part way through: each named, or counted by unit when many. */
+function unfinishedLines(nightDir: string, items: readonly WorkQueueItem[]): string[] {
   const dir = path.join(nightDir, "checkpoints");
   if (!existsSync(dir)) return [];
-  const byHash = new Map(items.map((item) => [keyHash(item.idempotencyKey), jobLabel(item)]));
-  return readdirSync(dir)
+  const byHash = new Map(items.map((item) => [keyHash(item.idempotencyKey), item]));
+  const stopped = readdirSync(dir)
     .filter((name) => name.endsWith(".json"))
-    .map((name) => {
-      const next = readJson<{ nextNodeIds: string[] }>(path.join(dir, name))?.nextNodeIds[0] ?? "";
-      const step = STEPS.indexOf(next as (typeof STEPS)[number]);
-      const where = step >= 0 ? ` (next: step ${step + 1}, ${next})` : "";
-      return `${byHash.get(name.slice(0, -".json".length)) ?? name}${where}`;
-    });
+    .map((name) => ({ name, item: byHash.get(name.slice(0, -".json".length)) }));
+  if (stopped.length > NAMED_UNFINISHED) {
+    const units = new Map<string, number>();
+    for (const { item } of stopped) {
+      const unit = item ? unitOf(item).name : "unknown unit";
+      units.set(unit, (units.get(unit) ?? 0) + 1);
+    }
+    const counts = [...units]
+      .sort(([a, x], [b, y]) => y - x || a.localeCompare(b))
+      .map(([unit, count]) => `${unit} ${count}`);
+    return [`Stopped part way, saved for the next night: ${stopped.length} mutant(s): ${counts.join(", ")}`];
+  }
+  return stopped.map(({ name, item }) => {
+    const next = readJson<{ nextNodeIds: string[] }>(path.join(dir, name))?.nextNodeIds[0] ?? "";
+    const step = STEPS.indexOf(next as (typeof STEPS)[number]);
+    const where = step >= 0 ? ` (next: step ${step + 1}, ${next})` : "";
+    return `Stopped part way: ${item ? jobLabel(item) : name}${where}`;
+  });
 }
 
 /** Kills and cost per writer. A mutant's whole cost goes to the last writer that tried it. */
@@ -224,9 +249,7 @@ function blocks(nightDir: string, config: LoadedConfig, night: string): Block[] 
       `Hours worked: ${((time?.worked ?? 0) / 3_600_000).toFixed(1)}`,
       ...sleeps.map(sleptLine),
       `Restarts: ${time?.restarts.length ?? 0}`,
-      ...(time?.restarts ?? []).map(
-        (r) => `Restarted at ${dateTime(r.at)}: ${r.resumed.length > 0 ? `resumed from ${r.resumed.join("; ")}` : "no step to resume"}`,
-      ),
+      ...(time?.restarts ?? []).map(restartLine),
       `Units mutated: ${done("mutate-unit")}; units rescored: ${done("rescore-unit")}`,
       `Mutant jobs: ${killed.length} killed, ${equivalent.length} equivalent, ` +
         `${dead.filter((item) => item.kind === "kill-mutant").length} dead, ` +
@@ -237,7 +260,7 @@ function blocks(nightDir: string, config: LoadedConfig, night: string): Block[] 
       ...coveredLines(nightDir, kills),
       ...writerLines(nightDir, kills),
       ...modelLines(nightDir),
-      ...unfinished(nightDir, items).map((label) => `Stopped part way: ${label}`),
+      ...unfinishedLines(nightDir, items),
     ],
   });
 
