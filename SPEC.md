@@ -112,6 +112,11 @@ after a kill rebuilds its state.
   An expired lease (a kill) also uses up one attempt.
 - **Equivalent mutant:** `complete(leaseId, { result: { verdict: "equivalent", reason } })`. That
   is a result, not a failure.
+- **A unit whose own tests fail.** When Stryker stops because the unit's tests fail on the original
+  code, before any mutant (its initial test run), trying again cannot help: the job is `dead` at once
+  (`fail` with no retry left) with the reason `its own tests fail on this machine: <first failing test
+  name>`, and it goes to "needs you". On the first real night dayjs's timezone tests failed under
+  the machine's time zone (Asia/Kolkata) and the scan was retried for nothing.
 
 ## 7. The kill-mutant workflow
 
