@@ -443,6 +443,17 @@ readable on a phone). Sections, in order:
 
 1. **Headline:** "Your tests got stronger overnight." Mutation score before → after for the units
    worked on; mutants killed; tests added; PR link; quality gate status.
+1b. **What went wrong:** right after the headline, at most 6 short lines in plain words, each built
+   from the night's own data, and only the ones that happened: the machine slept (`The machine
+   slept from 07:35 to 11:59 (4 h 24 min); that time is not counted as work.`); restarts (`It was
+   restarted once, at 12:02, and carried on from its saved steps.`); models that ran out, in one
+   line (`Free model quotas ran out: gemini-3.8-flash at 14:05, ...; Tirion's allowance from 15:24
+   to 16:50. The crew waited instead of failing.`); tests committed without a review (`28 tests
+   were committed without a reviewer, because none was free; the program checks decided alone.`);
+   mutants not reached (`202 mutants were not reached; they wait for the next night.`); jobs that
+   gave up (`1 job gave up: mutate-unit timezone. See Needs you.`). With none: `Nothing went wrong.`
+   The Best Morning Report prize asks for a report that is honest about what went wrong; on the
+   first real night these facts were spread through What I did.
 2. **What I did:** start and end time, hours worked, restarts (each with the step it resumed
    from), jobs by outcome, model spend.
 3. **Bugs your tests now catch:** per unit, a table with line, mutator, the bug in one sentence,
