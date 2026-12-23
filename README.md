@@ -95,6 +95,32 @@ A team can start it at night and go to bed:
 - **Everything is logged.** `runs/<night>/night-shift.log` for people, `events.jsonl` for
   programs, and a trace of every agent step in `trace.json` and in Future AGI.
 
+## Pull the plug yourself
+
+The crew is meant to be killed at any moment. To see it carry on, run a short night on one small unit:
+
+1. Start it: `node src/cli.ts night --night plug-test --units relativeTime --ledger plug-test --until <an hour from now, HH:MM>`
+2. Wait until `runs/plug-test/night-shift.log` shows `attempt 1 for relativeTime ...: writer ...`.
+3. Kill it: close the terminal window, or `taskkill /F /PID <pid>` (`kill -9` on Linux or macOS).
+4. Run the same command again.
+
+The log then says what it found. These lines are from the first real night, which was killed with
+`taskkill /F` at 12:01 (after the laptop had slept) and started again:
+
+```
+12:02 system   restart: 1 done, 85 queued, 2 leased (stale, held by pid 23040)
+12:02 system   waiting for the stale lease to expire at 12:01
+12:02 system   lease expired on mutate-unit devHelper: queued again
+12:02 system   lease expired on customParseFormat Regex at L3: queued again
+```
+
+A job killed after its witness or verify step was checkpointed logs
+`picked up again from step <n> of 8 (<step>) for <mutant>` and goes on from there.
+
+Finished steps are not run again, and no test is committed twice: each commit carries a `Mutant-Id:`
+trailer, and the crew checks for it before it commits. The whole log of that night is in
+[runs/2026-12-23/night-shift.log](runs/2026-12-23/night-shift.log).
+
 ## Run it
 
 You need Node.js 22.18 or later, git, and a GitHub fork of the target repo.
