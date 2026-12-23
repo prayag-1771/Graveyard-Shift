@@ -118,8 +118,9 @@ flowchart LR
      writer tries, then a stronger model;
    - **verify** (programs only): only the graveyard file changed; the test passes the crew's test
      lint (at least one `expect`, no `.only`, `.skip` or snapshots, no real clock, timers, network or
-     `console`, at most 40 lines); it passes on the real code three times under three time zones;
-     and Stryker reports the mutant killed;
+     `console`, at most 40 lines) and the project's own linter (for dayjs, its eslint, after
+     `eslint --fix`); it passes on the real code three times under three time zones; and Stryker
+     reports the mutant killed;
    - **review**: the other side reviews it. Tirion with its SonarQube checks reviews tests that
      Omega wrote, and an Omega reviewer reviews tests that Tirion wrote;
    - **commit** with a `Mutant-Id:` trailer.
@@ -147,7 +148,9 @@ More detail: [docs/architecture.md](docs/architecture.md). Every rule: [SPEC.md]
   with its SonarQube checks reviews that test before it is committed. A test Tirion wrote is
   reviewed by an Omega reviewer instead, so no test reviews itself. On the first night Tirion wrote
   56 of the 81 tests. When no reviewer was free (28 times, while the quotas were used up), the
-  program checks decided alone, and the commit says so.
+  program checks decided alone, and the commit says so. To send every test through Tirion, set
+  `"ladder": ["tirion"]` in the config: when Tirion's allowance runs out, the crew then waits for it
+  instead of handing the mutant to another writer.
 - **Nothing is merged until SonarQube passes it.** The crew never merges. It opens a draft PR on
   the fork, and marks it ready for review only when SonarQube's quality gate passes on it. A
   person merges.
@@ -289,10 +292,11 @@ is needed; the crew installs it with pip.
 
 ## Known limits
 
-- **The target's own linter is not run yet.** The crew lints each test with its own rules, not with
-  the project's eslint. On the first night three of the six graveyard files had unused imports, so
-  dayjs's lint failed on the PR until they were fixed by hand
-  ([22ac2c5](https://github.com/prayag-1771/dayjs/commit/22ac2c5)).
+- **The first night ran without the project's own linter.** Three of the six graveyard files had
+  unused imports, so dayjs's lint failed on the PR until they were fixed by hand
+  ([22ac2c5](https://github.com/prayag-1771/dayjs/commit/22ac2c5)). Verify now runs dayjs's eslint
+  on each new test ([34f902a](https://github.com/prayag-1771/Graveyard-Shift/commit/34f902a)), but
+  no full night has run with it yet.
 - **One red check on the PR is dayjs's own.** dayjs's `test/plugin/timezone.test.js` fails on the
   fork's CI, on the base branch `dev` too ([run](https://github.com/prayag-1771/dayjs/actions/runs/51142304612)),
   and under India time on this machine. The crew left that unit out, and the PR does not touch it.

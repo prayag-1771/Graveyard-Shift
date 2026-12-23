@@ -9,6 +9,8 @@
     "nightBranchPrefix": "graveyard/night-",
     "install": "npm ci --ignore-scripts --no-audit --no-fund",
     "testCommand": "npx jest {tests} --coverage=false",
+    "lintCommand": "npx eslint --rule linebreak-style:off {files}",
+    "lintFixCommand": "npx eslint --fix --rule linebreak-style:off {files}",
     "graveyardFile": "{testDir}/{name}.graveyard.test.js",
     "verifyEnv": [
       {
