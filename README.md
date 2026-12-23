@@ -1,6 +1,11 @@
 # Graveyard Shift
 
-**Your tests pass. Would they catch a bug? Graveyard Shift checks overnight, and fixes the ones that wouldn't.**
+[![Quality gate](https://sonarcloud.io/api/project_badges/measure?project=prayag-1771_Graveyard-Shift&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=prayag-1771_Graveyard-Shift)
+[![Coverage](https://sonarcloud.io/api/project_badges/measure?project=prayag-1771_Graveyard-Shift&metric=coverage)](https://sonarcloud.io/summary/new_code?id=prayag-1771_Graveyard-Shift)
+[![Tests and analysis](https://github.com/prayag-1771/Graveyard-Shift/actions/workflows/sonar.yml/badge.svg)](https://github.com/prayag-1771/Graveyard-Shift/actions/workflows/sonar.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+**Your tests pass. Would they catch a bug? Graveyard Shift checks overnight, and writes the tests for the bugs they would miss.**
 
 Code coverage tells you which lines your tests run, not whether they would catch a bug. Mutation
 testing answers that: it plants small bugs (mutants) in your code and checks whether any test
@@ -9,33 +14,75 @@ to deal with by hand.
 
 Graveyard Shift is a crew of AI agents that runs mutation testing while you sleep. For each
 mutant your tests miss, it writes a test, proves that the test kills that mutant, and commits it.
-In the morning you get one pull request and a report. It never touches product code: it only
-adds tests, and every test it adds is checked by a program, not by a model's opinion.
+In the morning you get one pull request and a short report. It never touches product code: it only
+adds tests, and a test counts only when programs have shown that it passes on the real code and
+fails on the mutant.
 
 Built for the [Night Shift hackathon](https://www.wemakedevs.org/hackathons/nightshift) with
 **Tirion** and **SonarQube** (Sonar) and **Omega** (Future AGI).
 
-## What a night looks like
+| Look here | |
+| --- | --- |
+| The pull request from the first real night | [prayag-1771/dayjs#3](https://github.com/prayag-1771/dayjs/pull/3): 81 tests, quality gate passed |
+| The run log (6 h 19 min unattended in a row) | [runs/2026-12-23/night-shift.log](runs/2026-12-23/night-shift.log) |
+| The morning report | [runs/2026-12-23/morning-report.md](runs/2026-12-23/morning-report.md) (also [as a page](runs/2026-12-23/morning-report.html)) |
+| Results and metrics | [results.md](runs/2026-12-23/results.md), [metrics.json](runs/2026-12-23/metrics.json), every agent step in [trace.json](runs/2026-12-23/trace.json) |
+| This repo on SonarQube Cloud | [prayag-1771_Graveyard-Shift](https://sonarcloud.io/project/overview?id=prayag-1771_Graveyard-Shift) |
+| The spec Tirion built it from | [SPEC.md](SPEC.md) and [BUILD_PROMPTS.md](BUILD_PROMPTS.md) |
 
-The crew runs on a fork of [dayjs](https://github.com/iamkun/dayjs), a popular date library with a
-large test suite. Even so, Stryker finds mutants that no test catches. On a trial night, one of
-them changed the regex that parses ISO durations on line 12 of the duration plugin, so that it
-accepted a string with junk at the end. Every dayjs test still passed. The crew found an input
-where the two versions disagree, Tirion wrote this test, the crew proved under three time zones
-that it passes on the real code and fails on the mutant, and committed it:
+## The first real night
+
+On 23 December 2026 the crew worked on a fork of [dayjs](https://github.com/iamkun/dayjs), a
+popular date library with a large test suite. Stryker still found 288 mutants that no dayjs test
+caught.
+
+| | |
+| --- | --- |
+| Tests added, each proven to kill a mutant the suite missed | **81** |
+| Mutation score of the 38 units scanned | **87.5% → 91.4%** |
+| Biggest gains | devHelper 72.3% → 95.4%, customParseFormat 88.0% → 96.3%, duration 87.0% → 96.1%, core 93.4% → 95.4% |
+| Unattended in a row | **6 h 19 min** (12:02 to 18:21) |
+| Flaky tests (each graveyard file run 10 times per environment) | **0** |
+| Pull request | [one, on the fork](https://github.com/prayag-1771/dayjs/pull/3), SonarQube quality gate **passed** |
+| Spent | **$0.00** (Gemini free tier; Tirion's estimated $13.59 is covered by its subscription) |
+
+The night started at 07:11. At 07:35 the laptop went to sleep because its lid was closed, and it
+slept until 11:59. At 12:01 the stuck process was killed and the night was started again: it found
+its two stale leases, picked the jobs up from their last saved step, and ran untouched until 18:21.
+The morning report counts 6.6 hours of work and says that the machine slept from 07:35 to 11:59.
+
+### One of the 81
+
+dayjs prints `A` as `AM` or `PM` with `hour < 12 ? 'AM' : 'PM'`. Stryker changed it to
+`hour <= 12`, so 12:00 noon would print as `AM`. Every dayjs test still passed. On the night, the
+free Gemini quotas had run out, so the job waited at its write step. When Tirion's allowance came
+back at 16:50, Tirion wrote this test, and the crew proved under three time zones that it passes on
+the real code and fails on the mutant:
 
 ```js
-test('graveyard: Regex at L12 accepts ISO string with trailing garbage', () => {
-  expect(dayjs.duration('P1DX').toISOString()).toBe('P0D')
+test('graveyard: EqualityOperator at L281 noon is formatted as PM', () => {
+  const noon = dayjs(new Date(2020, 0, 1, 12, 0, 0))
+  expect(noon.format('A a')).toBe('PM pm')
 })
 ```
 
 ```
-test(duration): kill Regex mutant at L12
+15:34 hunter   witness search skipped for core EqualityOperator at L281: no model free
+16:57 hunter   attempt 1 for core EqualityOperator at L281: writer tirion
+16:59 hunter   killed core EqualityOperator at L281 (test passes 3/3)
+```
 
-accepts ISO string with trailing garbage
+The commit, [4f64afc](https://github.com/prayag-1771/dayjs/commit/4f64afc), says what it caught and
+that no reviewer was free at that time:
 
-Mutant-Id: mutant:src/plugin/duration/index.js:12:30-12:195:Regex:455afd4d
+```
+test(core): kill EqualityOperator mutant at L281
+
+noon is formatted as PM
+
+Review: skipped (no reviewer free)
+
+Mutant-Id: mutant:src/index.js:281:18-281:27:EqualityOperator:3502059c
 ```
 
 Each commit carries a `Mutant-Id:` trailer, so the next night knows the mutant is dead and does
@@ -59,23 +106,52 @@ flowchart LR
 1. **Scout.** SonarQube ranks the target's files by cognitive complexity and missing coverage.
 2. **Mutator.** Stryker plants every mutant it can in each unit and runs that unit's tests. Every
    mutant that survives becomes one `kill-mutant` job in an Omega work queue.
-3. **Hunter.** For each survivor, an Omega workflow, with a checkpoint after every step:
+3. **Hunter.** For each survivor, an Omega workflow of 8 steps, with a checkpoint after every step:
    - **witness**: a prober agent looks for an input where the real code and the mutant give
      different answers, and the crew runs both versions to check it;
    - **triage**: an agent decides whether the mutant can be caught at all, or is equivalent;
    - **write**: Tirion writes one test into the unit's graveyard file. If that fails, an Omega
      writer tries, then a stronger model;
-   - **verify** (programs only): only the graveyard file changed, the test passes on the real code
-     three times under three time zones, it follows the lint rules, and Stryker reports the mutant
-     killed;
+   - **verify** (programs only): only the graveyard file changed; the test passes the crew's test
+     lint (at least one `expect`, no `.only`, `.skip` or snapshots, no real clock, timers, network or
+     `console`, at most 40 lines); it passes on the real code three times under three time zones;
+     and Stryker reports the mutant killed;
    - **review**: the other side reviews it. Tirion with its SonarQube checks reviews tests that
      Omega wrote, and an Omega reviewer reviews tests that Tirion wrote;
    - **commit** with a `Mutant-Id:` trailer.
 4. **Morning.** The crew merges the workers' branches, rescores each unit, pushes the night branch
-   to the fork and opens a draft PR there (never upstream). SonarQube checks the PR. The morning
-   report lists every bug the tests now catch, what needs a human, and the scores before and after.
+   to the fork and opens a draft PR there (never upstream). When SonarQube's quality gate passes,
+   the PR is marked ready for review; when it fails, the PR stays a draft and the report says why.
+   The morning report lists every bug the tests now catch, what needs a human, and the scores
+   before and after.
 
 More detail: [docs/architecture.md](docs/architecture.md). Every rule: [SPEC.md](SPEC.md).
+
+## The numbers behind the night
+
+From [results.md](runs/2026-12-23/results.md), which `node src/cli.ts eval` writes:
+
+| | |
+| --- | --- |
+| Surviving mutants at the start | 288 |
+| Killed, with a committed test | 81 |
+| Equivalent (no test can tell them apart), each with probe evidence | 5 |
+| Not reached when the night ended (saved for the next night) | 202 |
+| Killed on the first attempt | 64.3% (74 of 115) |
+| ... when the prober had found a witness input first | **96.3%** (26 of 27) |
+| ... without a witness | 54.5% (48 of 88) |
+| ... with Tirion as the writer | 72.2% (52 of 72) |
+| ... with the Omega writer (Gemini) | 51.2% (22 of 43) |
+| Approved by a reviewer agent | 53 of 81; for the other 28 no reviewer was free, so the program checks decided alone, and the commit says so |
+| Median time per kill | 4.2 minutes |
+
+Finding a witness input first is what makes the writer reliable: with one, nearly every first
+attempt killed its mutant.
+
+Why 202 were not reached: the free Gemini quotas ran out between 14:05 and 15:55, and Tirion's
+allowance from 15:24 to 16:50. The crew wrote each quota down, waited without using up attempts,
+and stopped taking new mutants 45 minutes before the end. Every unfinished job is saved at its
+last step for the next night.
 
 ## Built to be left running
 
@@ -90,10 +166,12 @@ A team can start it at night and go to bed:
   quota is used up, the crew writes it down and moves to the next model, and it does the same
   when Tirion's allowance runs out. When a provider is down, the job waits and tries again later
   without using up an attempt.
+- **It notices when the machine slept.** While a night runs it asks the OS not to sleep when idle.
+  If the machine sleeps anyway, the report leaves that time out of the hours worked and says so.
 - **Nothing is taken on trust.** A test counts only when Stryker says it kills the mutant, and a
   kill counts only once the commit is on the base branch.
 - **Everything is logged.** `runs/<night>/night-shift.log` for people, `events.jsonl` for
-  programs, and a trace of every agent step in `trace.json` and in Future AGI.
+  programs, and a trace of every agent step in `trace.json` (and in Future AGI, when its keys are set).
 
 ## Pull the plug yourself
 
@@ -114,12 +192,14 @@ The log then says what it found. These lines are from the first real night, whic
 12:02 system   lease expired on customParseFormat Regex at L3: queued again
 ```
 
-A job killed after its witness or verify step was checkpointed logs
-`picked up again from step <n> of 9 (<step>) for <mutant>` and goes on from there.
+A job that had saved a step goes on from there, and the log says so:
+
+```
+15:36 system   picked up again from step 5 of 8 (write) for core EqualityOperator at L281
+```
 
 Finished steps are not run again, and no test is committed twice: each commit carries a `Mutant-Id:`
-trailer, and the crew checks for it before it commits. The whole log of that night is in
-[runs/2026-12-23/night-shift.log](runs/2026-12-23/night-shift.log).
+trailer, and the crew checks for it before it commits.
 
 ## Run it
 
@@ -153,7 +233,7 @@ node src/cli.ts night --until 07:00
 | `status` | Queue counts, the current job, money spent. |
 | `report [--night <name>]` | Rebuilds the morning report. |
 | `dashboard [--port N] [--night <name>]` | A live page of the night on `127.0.0.1`; only reads. |
-| `eval [--night <date>]` | Runs each graveyard test 10 times and writes `metrics.json` and `results.md`. |
+| `eval [--night <date>]` | Runs each graveyard test file 10 times per environment and writes `metrics.json` and `results.md`. |
 | `eval ablation [--sample N] [--seed N]` | The same survivors with and without witness search; commits nothing to a branch. |
 | `setup-fork [--force]` | Adds the SonarQube workflow to the fork's base branch. |
 
@@ -184,8 +264,38 @@ turns that off). Closing a laptop lid can still put it to sleep: `plan` warns wh
 
 Set `"engine": "mutmut"` in the target (the default is `stryker`), with a pytest `testCommand` such as
 `python -m pytest {tests}`. Graveyard files are named `test_<name>_graveyard.py`. mutmut 3.10 or later
-is needed; the crew installs it with pip. No real mutmut run has been tried yet. On Windows,
-Application Control can block one of its libraries (`libcst`); run Python targets on Linux or in WSL.
+is needed; the crew installs it with pip.
+
+## Known limits
+
+- **The target's own linter is not run yet.** The crew lints each test with its own rules, not with
+  the project's eslint. On the first night three of the six graveyard files had unused imports, so
+  dayjs's lint failed on the PR until they were fixed by hand
+  ([22ac2c5](https://github.com/prayag-1771/dayjs/commit/22ac2c5)).
+- **One red check on the PR is dayjs's own.** dayjs's `test/plugin/timezone.test.js` fails on the
+  fork's CI, on the base branch `dev` too ([run](https://github.com/prayag-1771/dayjs/actions/runs/51142304612)),
+  and under India time on this machine. The crew left that unit out, and the PR does not touch it.
+- **Free quotas set the pace.** On the free Gemini tier the models ran out by mid-afternoon, so 202
+  survivors were not reached. A paid model, or a night that starts after the quotas reset, gets further.
+- **A closed lid still sleeps the laptop.** The crew can ask the OS to stay awake, notice a sleep
+  and report it, but it cannot keep a closed laptop awake.
+- **Python is wired up but not yet run on a real project.** On Windows, Application Control can
+  block the libraries mutmut and pytest load; run Python targets on Linux or in WSL.
+
+## Inside the repo
+
+```
+src/cli.ts                      the commands
+src/night.ts                    the supervisor of one night: queue, leases, restarts
+src/workers.ts                  parallel workers, one git worktree each, and merging their branches
+src/finish.ts                   the morning: push, pull request, quality gate, report
+src/jobs/                       mutate-unit, kill-mutant (the 8 steps), rescore-unit
+src/agents/                     prober, triage, writers, reviewers, model lists, quotas
+src/engines/                    Stryker and mutmut behind one interface
+src/report/, src/eval/          the morning report, the flake sweep and metrics
+src/dashboard/                  the live page
+runs/<night>/                   each night's log, report, trace and results
+```
 
 ## Tools
 
