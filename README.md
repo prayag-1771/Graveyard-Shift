@@ -131,6 +131,27 @@ flowchart LR
 
 More detail: [docs/architecture.md](docs/architecture.md). Every rule: [SPEC.md](SPEC.md).
 
+## How Tirion, SonarQube and Omega work together
+
+- **Built with Tirion, checked by SonarQube.** One Tirion session (`sess_c65fd18e8e4b6ffb`) built
+  the whole repo from [SPEC.md](SPEC.md), phase by phase. SonarQube Cloud checks every push; when
+  it found issues on `main`, they were fixed in the open
+  ([f555b44](https://github.com/prayag-1771/Graveyard-Shift/commit/f555b44)), and the quality gate
+  passes on `main`.
+- **The Omega agents act on SonarQube's results.** The scout ranks the target's files by SonarQube's
+  cognitive complexity and missing coverage, so the night starts where bugs are most likely (on the
+  first night: 39 units, 10 of them high). The morning report names the units SonarQube finds
+  hardest to test.
+- **Tirion writes or reviews the tests.** Tirion is the first writer for every surviving mutant.
+  When it can't (its allowance ran out, or its test failed), an Omega writer takes over, and Tirion
+  with its SonarQube checks reviews that test before it is committed. A test Tirion wrote is
+  reviewed by an Omega reviewer instead, so no test reviews itself. On the first night Tirion wrote
+  56 of the 81 tests. When no reviewer was free (28 times, while the quotas were used up), the
+  program checks decided alone, and the commit says so.
+- **Nothing is merged until SonarQube passes it.** The crew never merges. It opens a draft PR on
+  the fork, and marks it ready for review only when SonarQube's quality gate passes on it. A
+  person merges.
+
 ## The numbers behind the night
 
 From [results.md](runs/2026-12-23/results.md), which `node src/cli.ts eval` writes:
