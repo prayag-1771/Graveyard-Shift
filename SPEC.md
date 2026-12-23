@@ -389,6 +389,14 @@ spend is not counted, and the provider's own quota (above) is the real limit.
   Agents are named `scout`, `mutator`, `hunter` (the writer and verifier), `triage`, `sonar`,
   `report` and `system`. This file is committed after the night as the run log.
 - `runs/<night>/events.jsonl`: the same events as JSON with full detail.
+- **Repeats stay out of night-shift.log.** It is read by people, so a line that would repeat for many
+  jobs is written once per stretch; `events.jsonl` still gets every event. `skipping writer <w> ...: no
+  model free` is logged once per writer until a model of that writer is free again. When no writer at
+  all is free, the night logs `no writer free until HH:MM; <n> job(s) wait` once and leases no
+  `kill-mutant` job until then, instead of leasing each job only to skip it. A job taken again after
+  such a wait, or after an outage deferral, does not log `picked up again`: that line is for a
+  restart. On the first real night, 4,000 of the log's 5,051 lines were these repeats, written
+  between 15:24 and 16:50 while every model had used up its quota.
 - `runs/<night>/trace.json`: Omega trace events from every Omega runtime of the night (triage,
   writers, and later prober and reviewer), all in one file, written by Omega's `FileTraceSink` (a
   JSON array, one event per line). It is committed with the log.
