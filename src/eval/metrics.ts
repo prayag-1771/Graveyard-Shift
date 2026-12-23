@@ -46,6 +46,8 @@ interface Event {
   time: string;
   message: string;
   detail?: { key?: string; writer?: string };
+  /** Kept out of the readable log. */
+  note?: boolean;
 }
 
 function jsonLines<T>(file: string): T[] {
@@ -96,7 +98,8 @@ function median(values: number[]): number | null {
 
 function restartsOf(events: Event[]): Metrics["restarts"] {
   const restarts: Metrics["restarts"] = [];
-  for (const { time, message } of events) {
+  for (const { time, message, note } of events) {
+    if (note) continue;
     if (message.startsWith("restart: ")) restarts.push({ time, resumed: [] });
     const resumed = RESUMED.exec(message)?.[1];
     if (resumed) restarts.at(-1)?.resumed.push(resumed);

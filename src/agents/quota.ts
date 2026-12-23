@@ -52,6 +52,21 @@ export class ModelQuota {
     return Math.max(this.usedUp.get(model) ?? 0, this.limited.get(model) ?? 0);
   }
 
+  /** When the first of these models is free; a time that has passed when one is free now. */
+  nextFree(models: string[]): number {
+    return Math.min(...models.map((model) => this.freeAt(model)));
+  }
+
+  /** Until when each writer's skip has been said, so that it is said once per stretch. */
+  private readonly skipped = new Map<string, number>();
+
+  /** Whether this is the first skip of the writer since one of its models was last free. */
+  firstSkip(writer: string, models: string[]): boolean {
+    const first = this.now() >= (this.skipped.get(writer) ?? 0);
+    this.skipped.set(writer, this.nextFree(models));
+    return first;
+  }
+
   isFree(model: string): boolean {
     return this.freeAt(model) <= this.now();
   }

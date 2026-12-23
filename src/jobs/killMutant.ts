@@ -30,6 +30,7 @@ import { parseTriage, triageAgent, triageTask, type Triage } from "../agents/tri
 import { DEFAULT_WORKERS, modelList, WITNESS_DEFAULTS, type Rung, type UnitConfig } from "../config.ts";
 import { moneySpent, readJson, writeJson, type JobHandler, type NightContext } from "../night.ts";
 import { jobLabel, mutantOf, unitOf } from "../queue.ts";
+import type { WorkQueueItem } from "@future-agi/omega-core/harness-os-process-queue";
 import { graveyardPath } from "../state/hashes.ts";
 import { failedTests } from "../eval/flakeSweep.ts";
 import { changedPaths, commitFile, findCommitByTrailer, git, removeUntracked, resetFile, status } from "../tools/git.ts";
@@ -199,9 +200,28 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
   const unpriced = new Set<string>();
   // Read once per night, then kept: per-minute limits last from one job to the next.
   let cached: ModelQuota | undefined;
+  const quotaOf = ({ nightDir, log, now }: NightContext) => {
+    if (cached?.nightDir !== nightDir) cached = new ModelQuota(nightDir, log, now);
+    return cached;
+  };
+  /** The jobs this process has taken: a checkpoint of any other was left by an earlier process. */
+  const taken = new Set<string>();
 
-  return async (item, context: NightContext): Promise<JsonObject> => {
+  const writerFreeAt = (context: NightContext): number => {
+    const { config } = context;
+    const models = ladderOf(config).flatMap((rung) => {
+      if (rung === "tirion") return ["tirion"];
+      const role = rung === "omega:writerStrong" ? "writerStrong" : "writer";
+      const given = options[`${role}Model`];
+      return given ? [given.id] : modelList(config.models[role]!);
+    });
+    return quotaOf(context).nextFree(models);
+  };
+
+  const handler = async (item: WorkQueueItem, context: NightContext): Promise<JsonObject> => {
     const { config, targetDir, nightDir, log, signal } = context;
+    const restarted = !taken.has(`${nightDir}\n${item.idempotencyKey}`);
+    taken.add(`${nightDir}\n${item.idempotencyKey}`);
     const unit = unitOf(item);
     const mutant = mutantOf(item);
     const label = jobLabel(item);
@@ -239,8 +259,7 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
     const sessionId = `${context.night}:${key}`;
     const traced = { ...(context.trace && { trace: context.trace }), autoTracing: false };
 
-    if (cached?.nightDir !== nightDir) cached = new ModelQuota(nightDir, log, context.now);
-    const quota = cached;
+    const quota = quotaOf(context);
     const free = (name: string) => quota.isFree(name);
 
     // Set when a step could not finish for a reason that puts the job back on the queue.
@@ -504,7 +523,9 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       for (const rung of [...ladder.slice(start), ...ladder.slice(0, start)]) {
         const names = rungModels(rung);
         if (!names.some(free)) {
-          log.log("hunter", `skipping writer ${rung} for ${label}: no model free`, { key, writer: rung });
+          const skip = `skipping writer ${rung} for ${label}: no model free`;
+          if (quota.firstSkip(rung, names)) log.log("hunter", skip, { key, writer: rung });
+          else log.note("hunter", skip, { key, writer: rung });
           continue;
         }
         await resetFile(targetDir, graveyardFile);
@@ -768,7 +789,10 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
     }
     if (resumable) {
       const next = STEPS.indexOf(resumable.nextNodeIds[0] as (typeof STEPS)[number]);
-      if (next >= 0) log.log("system", `picked up again from step ${next + 1} of ${STEPS.length} (${STEPS[next]}) for ${label}`);
+      const again = `picked up again from step ${next + 1} of ${STEPS.length} (${STEPS[next]}) for ${label}`;
+      // The readable log says it only after a restart, not after a wait or an outage.
+      if (next >= 0 && restarted) log.log("system", again);
+      else if (next >= 0) log.note("system", again, { key: item.idempotencyKey });
     }
 
     /** Ends an attempt that failed; the next one starts over. */
@@ -839,4 +863,5 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
     const killed = { verdict: "killed", commit: result.commit!, testName: result.testName, bug: result.bug };
     return { ...killed, ...(writer && { writer }), costUsd };
   };
+  return Object.assign(handler, { writerFreeAt });
 }

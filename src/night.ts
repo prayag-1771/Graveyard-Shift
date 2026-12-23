@@ -82,7 +82,10 @@ export interface NightContext {
 }
 
 /** What it returns is kept on the done job as its result. Throwing fails the attempt. */
-export type JobHandler = (item: WorkQueueItem, context: NightContext) => Promise<JsonObject | void>;
+export type JobHandler = ((item: WorkQueueItem, context: NightContext) => Promise<JsonObject | void>) & {
+  /** Of the kill-mutant handler: when a writer is next free; a time that has passed means now. */
+  writerFreeAt?: (context: NightContext) => number;
+};
 export type Handlers = Partial<Record<JobKind, JobHandler>>;
 
 export interface NightOptions {
@@ -652,6 +655,7 @@ async function drain(
   let diskLow = false;
   let rescoresQueued = false;
   let waitLogged = false;
+  let noWriterLogged = false;
   const deferLogged = new Map<string, number>();
   let mergedAt = now();
   const supervisor = lanes[0]!;
@@ -690,9 +694,15 @@ async function drain(
     const allowed = (lane: Lane) =>
       lane.kinds.filter((kind) => options.handlers[kind] && (!wrappingUp || kind === "rescore-unit"));
 
+    // With no writer free a kill-mutant job would only be skipped through, so none is leased.
+    const writerFreeAt = options.handlers["kill-mutant"]?.writerFreeAt?.(context) ?? 0;
+    const noWriter = !wrappingUp && writerFreeAt > now();
+    if (!noWriter) noWriterLogged = false;
+
     for (const lane of lanes.filter((each) => !each.job)) {
+      const leasable = allowed(lane).filter((kind) => !noWriter || kind !== "kill-mutant");
       for (const source of lane.sources) {
-        const job = leaseNext(source.queue, allowed(lane), now(), source.accepts);
+        const job = leaseNext(source.queue, leasable, now(), source.accepts);
         if (!job) continue;
         waitLogged = false;
         const handler = options.handlers[job.item.kind as JobKind]!;
@@ -731,6 +741,16 @@ async function drain(
       }
     }
 
+    // Once the workers' jobs have ended, so that those they deferred are counted too.
+    if (noWriter && !noWriterLogged && !lanes.some((lane) => lane.job && lane.context.worker !== undefined)) {
+      const jobs = queues.all.flatMap((each) => each.list({ state: "queued", kind: "kill-mutant" })).filter(selected).length;
+      if (jobs > 0) {
+        const until = formatTime(new Date(writerFreeAt));
+        log.log("system", `no writer free until ${until}; ${jobs} job(s) wait`, { until: writerFreeAt, jobs });
+        noWriterLogged = true;
+      }
+    }
+
     if (running.length === 0 && pending.length === 0) {
       // The rescoring runs on the night branch, so the workers' tests must be on it.
       await merge();
@@ -742,8 +762,12 @@ async function drain(
       continue;
     }
 
-    const wake = Math.min(...pending.map((item) => (item.leaseExpiresAt ?? item.notBefore ?? 0) + 50));
-    if (running.length === 0 && !waitLogged) {
+    const held = (item: WorkQueueItem) => noWriter && item.kind === "kill-mutant";
+    const readyAt = (item: WorkQueueItem) =>
+      Math.max(item.leaseExpiresAt ?? item.notBefore ?? 0, held(item) ? writerFreeAt : 0);
+    const wake = Math.min(...pending.map((item) => readyAt(item) + 50));
+    // Kill jobs waiting for a writer have their own line.
+    if (running.length === 0 && !waitLogged && !pending.every(held)) {
       log.log("system", `waiting until ${formatTime(new Date(wake))} for ${pending.length} job(s)`);
       waitLogged = true;
     }
