@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Graveyard Shift: night of trial2</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;margin:0 auto;max-width:46rem;padding:1rem;color:#1c1c1c;background:#fff}
+h1{font-size:1.4rem}h2{font-size:1.15rem;border-bottom:1px solid #ddd;margin-top:2rem}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #ddd;padding:.3rem .5rem;text-align:left;vertical-align:top}
+li,td{overflow-wrap:anywhere}pre{background:#f4f4f4;padding:.6rem;overflow-x:auto}
+@media(prefers-color-scheme:dark){body{color:#e6e6e6;background:#151515}pre{background:#222}th,td,h2{border-color:#444}a{color:#8ab4f8}}</style>
+</head>
+<body>
+<h1>Graveyard Shift: night of trial2</h1>
+<p>Your tests got stronger overnight.</p>
+<ul><li>Mutation score (units worked on): 87.0% -&gt; 87.3%</li><li>Mutants killed: 1</li><li>Tests added: 1</li><li>Pull request: <a href="https://github.com/prayag-1771/dayjs/pull/1">https://github.com/prayag-1771/dayjs/pull/1</a> (ready for review)</li><li>Quality gate: PASSED</li></ul>
+<div class="scroll"><table><tr><th>Unit</th><th>Score before</th><th>Score after</th></tr><tr><td>duration</td><td>87.0%</td><td>87.3%</td></tr></table></div>
+<h2>What I did</h2>
+<ul><li>Start: 2026-12-23 00:48</li><li>End: 2026-12-23 02:15</li><li>Hours worked: 1.4</li><li>Restarts: 0</li><li>Units mutated: 1; units rescored: 1</li><li>Mutant jobs: 1 killed, 0 equivalent, 0 dead, 39 not finished</li><li>All jobs: 3 done, 0 dead, 39 not finished</li><li>Model spend: $0.00 of $5.00 (only models with a price are counted; Tirion's own usage is not)</li><li>Writer tirion: 1 killed, $0.00</li><li>Stopped part way: duration ConditionalExpression at L149 (next: step 3, triage)</li><li>Stopped part way: duration Regex at L12 (next: step 3, triage)</li><li>Stopped part way: duration Regex at L12 (next: step 3, triage)</li><li>Stopped part way: duration Regex at L12 (next: step 3, triage)</li><li>Stopped part way: duration StringLiteral at L234 (next: step 3, triage)</li><li>Stopped part way: duration Regex at L12 (next: step 3, triage)</li><li>Stopped part way: duration ConditionalExpression at L195 (next: step 3, triage)</li><li>Stopped part way: duration ArithmeticOperator at L263 (next: step 3, triage)</li><li>Stopped part way: duration ConditionalExpression at L160 (next: step 3, triage)</li><li>Stopped part way: duration ConditionalExpression at L149 (next: step 3, triage)</li><li>Stopped part way: duration ConditionalExpression at L149 (next: step 3, triage)</li><li>Stopped part way: duration CallExpression at L66 (next: step 3, triage)</li><li>Stopped part way: duration Regex at L12 (next: step 3, triage)</li><li>Stopped part way: duration Regex at L12 (next: step 3, triage)</li><li>Stopped part way: duration Regex at L12 (next: step 3, triage)</li><li>Stopped part way: duration ArithmeticOperator at L266 (next: step 3, triage)</li><li>Stopped part way: duration StringLiteral at L268 (next: step 3, triage)</li><li>Stopped part way: duration ArithmeticOperator at L265 (next: step 3, triage)</li><li>Stopped part way: duration Regex at L12 (next: step 3, triage)</li><li>Stopped part way: duration Regex at L13 (next: step 3, triage)</li><li>Stopped part way: duration ConditionalExpression at L64 (next: step 3, triage)</li><li>Stopped part way: duration StringLiteral at L160 (next: step 3, triage)</li><li>Stopped part way: duration LogicalOperator at L149 (next: step 3, triage)</li><li>Stopped part way: duration EqualityOperator at L35 (next: step 3, triage)</li><li>Stopped part way: duration Regex at L12 (next: step 3, triage)</li><li>Stopped part way: duration LogicalOperator at L149 (next: step 3, triage)</li><li>Stopped part way: duration ArithmeticOperator at L264 (next: step 3, triage)</li><li>Stopped part way: duration ArithmeticOperator at L268 (next: step 3, triage)</li><li>Stopped part way: duration ArithmeticOperator at L262 (next: step 3, triage)</li><li>Stopped part way: duration Regex at L12 (next: step 3, triage)</li><li>Stopped part way: duration Regex at L13 (next: step 3, triage)</li><li>Stopped part way: duration StringLiteral at L195 (next: step 3, triage)</li><li>Stopped part way: duration ArithmeticOperator at L215 (next: step 3, triage)</li><li>Stopped part way: duration LogicalOperator at L149 (next: step 3, triage)</li><li>Stopped part way: duration Regex at L12 (next: step 3, triage)</li><li>Stopped part way: duration ArithmeticOperator at L267 (next: step 3, triage)</li><li>Stopped part way: duration Regex at L12 (next: step 3, triage)</li><li>Stopped part way: duration Regex at L12 (next: step 3, triage)</li><li>Stopped part way: duration ConditionalExpression at L291 (next: step 3, triage)</li></ul>
+<h2>Bugs your tests now catch</h2>
+<p>duration</p>
+<div class="scroll"><table><tr><th>Line</th><th>Mutator</th><th>Bug</th><th>Test</th></tr><tr><td>12</td><td>Regex</td><td>negative months are parsed from ISO string</td><td>graveyard: Regex at L12 negative months are parsed from ISO string</td></tr></table></div>
+<h2>Needs you</h2>
+<p>Nothing.</p>
+<h2>How to check</h2>
+<pre><code>git checkout graveyard/night-trial2
+npx jest test/plugin/duration.graveyard.test.js --coverage=false</code></pre>
+</body>
+</html>

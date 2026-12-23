@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Graveyard Shift: night of trial3</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;margin:0 auto;max-width:46rem;padding:1rem;color:#1c1c1c;background:#fff}
+h1{font-size:1.4rem}h2{font-size:1.15rem;border-bottom:1px solid #ddd;margin-top:2rem}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{border:1px solid #ddd;padding:.3rem .5rem;text-align:left;vertical-align:top}
+li,td{overflow-wrap:anywhere}pre{background:#f4f4f4;padding:.6rem;overflow-x:auto}
+@media(prefers-color-scheme:dark){body{color:#e6e6e6;background:#151515}pre{background:#222}th,td,h2{border-color:#444}a{color:#8ab4f8}}</style>
+</head>
+<body>
+<h1>Graveyard Shift: night of trial3</h1>
+<p>Your tests got stronger overnight.</p>
+<ul><li>Mutation score (units scanned tonight): 88.5% -&gt; 89.2%</li><li>Mutants killed: 2</li><li>Tests added: 2</li><li>Pull request: <a href="https://github.com/prayag-1771/dayjs/pull/2">https://github.com/prayag-1771/dayjs/pull/2</a> (ready for review)</li><li>Quality gate: PASSED</li></ul>
+<div class="scroll"><table><tr><th>Unit</th><th>Score before</th><th>Score after</th></tr><tr><td>duration</td><td>87.0%</td><td>88.0%</td></tr><tr><td>relativeTime</td><td>92.7%</td><td>92.7%</td></tr></table></div>
+<h2>What I did</h2>
+<ul><li>Start: 2026-12-23 04:14</li><li>End: 2026-12-23 04:42</li><li>Hours worked: 0.5</li><li>Restarts: 0</li><li>Units mutated: 2; units rescored: 1</li><li>Mutant jobs: 2 killed, 0 equivalent, 0 dead, 46 not finished</li><li>All jobs: 5 done, 0 dead, 46 not finished</li><li>Model spend: $0.00 of $5.00 (counted against the budget: models with a price, and Tirion's estimate beyond its subscription)</li><li>Tirion (estimate, covered by subscription): $0.42</li><li>Writer tirion: 1 killed, $0.37</li><li>Writer omega:writer: 1 killed, $0.05</li><li>Model google:gemini-3.5-flash-lite: 77 call(s)</li><li>Model tirion: 3 call(s), used up its allowance at 04:27 until 07:00</li><li>Model google:gemini-3.8-flash: 3 call(s)</li><li>Model google:gemini-3.5-flash: 1 call(s), used up its daily quota at 04:27 until 13:30</li></ul>
+<h2>Bugs your tests now catch</h2>
+<p>duration</p>
+<div class="scroll"><table><tr><th>Line</th><th>Mutator</th><th>Bug</th><th>Test</th></tr><tr><td>12</td><td>Regex</td><td>accepts ISO string with trailing garbage</td><td>graveyard: Regex at L12 accepts ISO string with trailing garbage</td></tr><tr><td>13</td><td>Regex</td><td>matches escaped strings with length greater than one</td><td>graveyard: Regex at L13 matches escaped strings with length greater than one</td></tr></table></div>
+<h2>Needs you</h2>
+<p>Nothing.</p>
+<h2>How to check</h2>
+<pre><code>git checkout graveyard/night-trial3
+npx jest test/plugin/duration.graveyard.test.js --coverage=false</code></pre>
+</body>
+</html>

@@ -1,0 +1,254 @@
+00:48 scout    ranked 1 units (sonar): 0 high, 1 normal, 0 low
+00:48 scout    duration: full scan (no earlier scan)
+00:57 mutator  duration: 308 mutants, 40 survived (score 87.0%)
+00:57 system   no price for google:gemini-3.5-flash in models.prices: its spend is not counted, runs are capped by tokens
+00:58 hunter   failed duration Regex at L12 (will retry): Model provider google:gemini-3.5-flash failed: 503 [{   "error": {     "code": 503,     "message": "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",     "status": "UNAVAILABLE"   } } ]
+01:00 hunter   failed duration Regex at L12 (will retry): Model stream stalled: Model provider google:gemini-3.5-flash sent no first byte of its streamed answer within 60 s (firstByteTimeoutMs; 2 attempts, each stalled). Send the turn again, or pick another model. To wait longer, raise firstByteTimeoutMs on the provider or set OMEGA_MODEL_FIRST_BYTE_TIMEOUT_MS (milliseconds; 0 turns the limit off).
+01:02 hunter   failed duration Regex at L12 (will retry): Model stream stalled: Model provider google:gemini-3.5-flash sent no first byte of its streamed answer within 60 s (firstByteTimeoutMs; 2 attempts, each stalled). Send the turn again, or pick another model. To wait longer, raise firstByteTimeoutMs on the provider or set OMEGA_MODEL_FIRST_BYTE_TIMEOUT_MS (milliseconds; 0 turns the limit off).
+01:04 hunter   failed duration Regex at L12 (will retry): Model stream stalled: Model provider google:gemini-3.5-flash sent no first byte of its streamed answer within 60 s (firstByteTimeoutMs; 2 attempts, each stalled). Send the turn again, or pick another model. To wait longer, raise firstByteTimeoutMs on the provider or set OMEGA_MODEL_FIRST_BYTE_TIMEOUT_MS (milliseconds; 0 turns the limit off).
+01:04 hunter   attempt 1 for duration Regex at L12: writer tirion
+01:07 hunter   tirion session sess_1569b0a8c57fd771 for duration Regex at L12
+01:07 hunter   tirion completed for duration Regex at L12
+01:08 hunter   killed duration Regex at L12 (test passes 3/3)
+01:11 hunter   failed duration Regex at L12 (will retry): Model stream stalled: Model provider google:gemini-3.5-flash sent no first byte of its streamed answer within 60 s (firstByteTimeoutMs; 2 attempts, each stalled). Send the turn again, or pick another model. To wait longer, raise firstByteTimeoutMs on the provider or set OMEGA_MODEL_FIRST_BYTE_TIMEOUT_MS (milliseconds; 0 turns the limit off).
+01:12 system   google:gemini-3.5-flash rate-limited, retrying in 900 s
+01:13 system   google:gemini-3.5-flash rate-limited, retrying in 900 s
+01:13 system   waiting until 01:27 for 39 job(s)
+01:27 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:27 system   google:gemini-3.5-flash rate-limited, retrying in 900 s
+01:27 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:28 system   google:gemini-3.5-flash rate-limited, retrying in 900 s
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration Regex at L13
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration Regex at L13
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration EqualityOperator at L35
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration ConditionalExpression at L64
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration CallExpression at L66
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration ConditionalExpression at L149
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration LogicalOperator at L149
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration ConditionalExpression at L149
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration ConditionalExpression at L149
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration LogicalOperator at L149
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration LogicalOperator at L149
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration ConditionalExpression at L160
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration StringLiteral at L160
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration ConditionalExpression at L195
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration StringLiteral at L195
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L215
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration StringLiteral at L234
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L262
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L263
+01:28 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L264
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L265
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L266
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L267
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L268
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration StringLiteral at L268
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration ConditionalExpression at L291
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:28 system   waiting until 01:28 for 39 job(s)
+01:28 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:28 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:28 system   waiting until 01:42 for 39 job(s)
+01:42 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:42 system   google:gemini-3.5-flash rate-limited, retrying in 900 s
+01:42 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:43 system   google:gemini-3.5-flash rate-limited, retrying in 900 s
+01:43 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration Regex at L13
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration Regex at L13
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration EqualityOperator at L35
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration ConditionalExpression at L64
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration CallExpression at L66
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration ConditionalExpression at L149
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration LogicalOperator at L149
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration ConditionalExpression at L149
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration ConditionalExpression at L149
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration LogicalOperator at L149
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration LogicalOperator at L149
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration ConditionalExpression at L160
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration StringLiteral at L160
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration ConditionalExpression at L195
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration StringLiteral at L195
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L215
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration StringLiteral at L234
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L262
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L263
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L264
+01:43 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L265
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L266
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L267
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L268
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration StringLiteral at L268
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration ConditionalExpression at L291
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:43 system   waiting until 01:43 for 39 job(s)
+01:43 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:43 system   waiting until 01:57 for 39 job(s)
+01:57 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:57 system   google:gemini-3.5-flash rate-limited, retrying in 900 s
+01:57 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:58 system   google:gemini-3.5-flash rate-limited, retrying in 900 s
+01:58 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration Regex at L13
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration Regex at L13
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration EqualityOperator at L35
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration ConditionalExpression at L64
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration CallExpression at L66
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration ConditionalExpression at L149
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration LogicalOperator at L149
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration ConditionalExpression at L149
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration ConditionalExpression at L149
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration LogicalOperator at L149
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration LogicalOperator at L149
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration ConditionalExpression at L160
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration StringLiteral at L160
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration ConditionalExpression at L195
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration StringLiteral at L195
+01:58 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L215
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration StringLiteral at L234
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L262
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L263
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L264
+01:58 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L265
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L266
+01:58 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L267
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration ArithmeticOperator at L268
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration StringLiteral at L268
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration ConditionalExpression at L291
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:58 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:58 system   waiting until 01:58 for 39 job(s)
+01:58 system   picked up again from step 3 of 6 (triage) for duration Regex at L12
+01:58 system   waiting until 02:12 for 39 job(s)
+02:05 system   no more kill-mutant jobs: less than 45 minutes before 02:50
+02:13 mutator  duration: score 87.0% -> 87.3% with the graveyard tests
+02:14 system   pushed graveyard/night-trial2 (1 commit(s))
+02:14 system   opened draft PR #1: https://github.com/prayag-1771/dayjs/pull/1
+02:14 sonar    waiting for the quality gate on PR #1
+02:15 sonar    quality gate on PR #1: PASSED
+02:15 report   morning report written

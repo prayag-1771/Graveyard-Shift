@@ -1,0 +1,83 @@
+04:06 system   tracing to runs/trial3/trace.json only (no Future AGI keys)
+04:14 scout    ranked 2 units (sonar): 1 high, 0 normal, 1 low
+04:14 scout    duration: full scan (no earlier scan)
+04:14 scout    relativeTime: full scan (no earlier scan)
+04:20 mutator  duration: 308 mutants, 40 survived (score 87.0%)
+04:20 system   no price for google:gemini-3.5-flash-lite in models.prices: its spend is not counted, runs are capped by tokens
+04:20 system   no price for google:gemini-3.8-flash in models.prices: its spend is not counted, runs are capped by tokens
+04:20 hunter   witness for duration Regex at L12: dayjs.duration('P1DX').asMilliseconds()
+04:20 hunter   attempt 1 for duration Regex at L12: writer tirion
+04:23 mutator  relativeTime: 109 mutants, 8 survived (score 92.7%)
+04:23 hunter   tirion session sess_1a3cc73c3d488857 for duration Regex at L12
+04:23 hunter   tirion completed for duration Regex at L12
+04:25 hunter   review of duration Regex at L12: approve
+04:25 hunter   killed duration Regex at L12 (test passes 3/3)
+04:25 hunter   witness for duration Regex at L12: dayjs.duration('XP1D').asMilliseconds()
+04:25 hunter   attempt 1 for duration Regex at L12: writer tirion
+04:27 hunter   tirion session sess_6b3c281c96237369 for duration Regex at L12
+04:27 hunter   tirion completed for duration Regex at L12
+04:27 hunter   failed duration Regex at L12 (will retry): writer removed an earlier test: graveyard: Regex at L12 accepts ISO string with trailing garbage
+04:27 hunter   witness for duration Regex at L12: dayjs.duration('P12Y').asMilliseconds()
+04:27 hunter   attempt 1 for duration Regex at L12: writer tirion
+04:27 hunter   tirion session sess_a30cbad92a746457 for duration Regex at L12
+04:27 system   tirion used up its allowance until 07:00; writer now uses google:gemini-3.5-flash
+04:27 hunter   attempt 1 for duration Regex at L12: writer omega:writer
+04:27 system   no price for google:gemini-3.5-flash in models.prices: its spend is not counted, runs are capped by tokens
+04:27 system   google:gemini-3.5-flash used up its daily quota until 13:30; writer now uses google:gemini-3.5-flash-lite
+04:28 hunter   failed duration Regex at L12 (will retry): writer removed an earlier test: graveyard: Regex at L12 accepts ISO string with trailing garbage
+04:28 hunter   witness for duration Regex at L12: dayjs.duration('+P+1Y').asMilliseconds()
+04:28 hunter   skipping writer tirion for duration Regex at L12: no model free
+04:28 hunter   attempt 1 for duration Regex at L12: writer omega:writer
+04:28 hunter   failed duration Regex at L12 (will retry): writer removed an earlier test: graveyard: Regex at L12 accepts ISO string with trailing garbage
+04:28 hunter   witness for duration Regex at L12: dayjs.duration('P12M').asMilliseconds()
+04:28 hunter   skipping writer tirion for duration Regex at L12: no model free
+04:28 hunter   attempt 1 for duration Regex at L12: writer omega:writer
+04:29 hunter   failed duration Regex at L12 (will retry): writer removed an earlier test: graveyard: Regex at L12 accepts ISO string with trailing garbage
+04:29 hunter   witness for duration Regex at L12: dayjs.duration('P+2M').asMilliseconds()
+04:29 hunter   skipping writer tirion for duration Regex at L12: no model free
+04:29 hunter   attempt 1 for duration Regex at L12: writer omega:writer
+04:29 hunter   failed duration Regex at L12 (will retry): writer removed an earlier test: graveyard: Regex at L12 accepts ISO string with trailing garbage
+04:30 hunter   witness for duration Regex at L12: dayjs.duration('P+1W').asDays()
+04:30 hunter   skipping writer tirion for duration Regex at L12: no model free
+04:30 hunter   attempt 1 for duration Regex at L12: writer omega:writer
+04:30 hunter   failed duration Regex at L12 (will retry): writer removed an earlier test: graveyard: Regex at L12 accepts ISO string with trailing garbage
+04:30 hunter   witness for duration Regex at L12: dayjs.duration('P12W').asMilliseconds()
+04:30 hunter   skipping writer tirion for duration Regex at L12: no model free
+04:30 hunter   attempt 1 for duration Regex at L12: writer omega:writer
+04:30 hunter   failed duration Regex at L12 (will retry): writer removed an earlier test: graveyard: Regex at L12 accepts ISO string with trailing garbage
+04:30 hunter   witness for duration Regex at L12: dayjs.duration('P+1D').asMilliseconds()
+04:30 hunter   skipping writer tirion for duration Regex at L12: no model free
+04:30 hunter   attempt 1 for duration Regex at L12: writer omega:writer
+04:30 hunter   failed duration Regex at L12 (will retry): writer removed an earlier test: graveyard: Regex at L12 accepts ISO string with trailing garbage
+04:31 hunter   witness for duration Regex at L12: dayjs.duration('P12D').asMilliseconds()
+04:31 hunter   skipping writer tirion for duration Regex at L12: no model free
+04:31 hunter   attempt 1 for duration Regex at L12: writer omega:writer
+04:31 hunter   failed duration Regex at L12 (will retry): writer removed an earlier test: graveyard: Regex at L12 accepts ISO string with trailing garbage
+04:32 hunter   witness for duration Regex at L12: dayjs.duration('PT-1H').asHours()
+04:32 hunter   skipping writer tirion for duration Regex at L12: no model free
+04:32 hunter   attempt 1 for duration Regex at L12: writer omega:writer
+04:33 hunter   failed duration Regex at L12 (will retry): writer removed an earlier test: graveyard: Regex at L12 accepts ISO string with trailing garbage
+04:33 hunter   skipping writer tirion for duration Regex at L12: no model free
+04:33 hunter   attempt 1 for duration Regex at L12: writer omega:writer
+04:33 hunter   failed duration Regex at L12 (will retry): writer removed an earlier test: graveyard: Regex at L12 accepts ISO string with trailing garbage
+04:34 hunter   witness for duration Regex at L12: dayjs.duration('PT-5M').asMilliseconds()
+04:34 hunter   skipping writer tirion for duration Regex at L12: no model free
+04:34 hunter   attempt 1 for duration Regex at L12: writer omega:writer
+04:34 hunter   failed duration Regex at L12 (will retry): writer removed an earlier test: graveyard: Regex at L12 accepts ISO string with trailing garbage
+04:34 hunter   witness for duration Regex at L12: dayjs.duration('PT-5S').asSeconds()
+04:34 hunter   skipping writer tirion for duration Regex at L12: no model free
+04:34 hunter   attempt 1 for duration Regex at L12: writer omega:writer
+04:34 hunter   failed duration Regex at L12 (will retry): writer removed an earlier test: graveyard: Regex at L12 accepts ISO string with trailing garbage
+04:34 hunter   witness for duration Regex at L13: dayjs.duration(1, 'years').format('[YYYY]')
+04:34 hunter   skipping writer tirion for duration Regex at L13: no model free
+04:34 hunter   attempt 1 for duration Regex at L13: writer omega:writer
+04:35 system   no more kill-mutant jobs: less than 45 minutes before 05:20
+04:36 hunter   review skipped for duration Regex at L13: no readable verdict
+04:36 hunter   killed duration Regex at L13 (test passes 3/3)
+04:36 system   merged 2 commit(s) of graveyard/night-trial3-w0
+04:41 mutator  duration: score 87.0% -> 88.0% with the graveyard tests
+04:41 system   pushed graveyard/night-trial3 (3 commit(s))
+04:41 system   opened draft PR #2: https://github.com/prayag-1771/dayjs/pull/2
+04:41 sonar    waiting for the quality gate on PR #2
+04:42 sonar    quality gate on PR #2: PASSED
+04:42 report   morning report written
