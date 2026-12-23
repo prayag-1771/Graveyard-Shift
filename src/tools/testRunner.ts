@@ -22,11 +22,11 @@ export interface TestOptions {
 }
 
 /** Splits the command into arguments ("..." and '...' group words) and puts the tests at {tests}. */
-export function buildTestCommand(testCommand: string, tests: string[]): string[] {
+export function buildTestCommand(testCommand: string, tests: string[], placeholder = "{tests}"): string[] {
   const words = testCommand.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) ?? [];
   return words.flatMap((word) => {
     const bare = word.replace(/"([^"]*)"|'([^']*)'/g, "$1$2");
-    return bare === "{tests}" ? tests : [bare.replace("{tests}", () => tests.join(" "))];
+    return bare === placeholder ? tests : [bare.replace(placeholder, () => tests.join(" "))];
   });
 }
 

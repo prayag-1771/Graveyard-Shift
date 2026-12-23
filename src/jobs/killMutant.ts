@@ -42,6 +42,7 @@ import { engineFor } from "../engines/select.ts";
 import type { runSingleMutant } from "../engines/stryker.ts";
 import { pyBlocks, pyParses } from "../tools/pythonTests.ts";
 import { parses, putBack } from "../tools/graveyardFile.ts";
+import { runLint } from "../tools/lint.ts";
 import { lintAddedTests } from "../tools/testLint.ts";
 import { runTests, runUnderEnvs } from "../tools/testRunner.ts";
 
@@ -184,6 +185,11 @@ async function committedText(repo: string, file: string, ref = "HEAD"): Promise<
   if ((await git(repo, ["ls-tree", "--name-only", ref, "--", file])) === "") return "";
   return git(repo, ["show", `${ref}:${file}`]);
 }
+
+/** By unit: whether the committed graveyard file with this hash passed the target's linter. */
+type LintRecords = Record<string, { hash: string; passed: boolean }>;
+
+const lintRecords = (nightDir: string) => readJson<LintRecords>(path.join(nightDir, "lint.json")) ?? {};
 
 /** A workflow step run by plain code. Its arguments are the previous step's output. */
 function step(id: string, run: (args: JsonObject) => Promise<object | string>) {
@@ -503,6 +509,28 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       }
     };
 
+    /**
+     * Runs the target's linter on the graveyard file as committed, once per version. A file that
+     * already fails is not the writer's fault, so verify does not lint it.
+     */
+    const lintCommitted = async () => {
+      const { lintCommand } = config.target;
+      if (lintCommand === undefined) return;
+      await resetFile(targetDir, graveyardFile);
+      const committed = await committedText(targetDir, graveyardFile);
+      const hashOfFile = keyHash(committed);
+      if (committed === "" || lintRecords(nightDir)[unit.name]?.hash === hashOfFile) return;
+      const { passed } = await runLint(targetDir, lintCommand, graveyardFile, TEST_TIMEOUT_MS);
+      // A run that Ctrl+C ended says nothing about the file.
+      signal?.throwIfAborted();
+      // No await from here to the write: the other workers keep their records in the same file.
+      const records = lintRecords(nightDir);
+      if (!passed && records[unit.name]?.passed !== false) {
+        log.log("hunter", `not linting ${graveyardFile}: it fails lint as committed`, { key, unit: unit.name });
+      }
+      writeJson(path.join(nightDir, "lint.json"), { ...records, [unit.name]: { hash: hashOfFile, passed } });
+    };
+
     const write = async (args: JsonObject) => {
       const by = killedBy(String(args.content));
       if (by) return { skipped: true, reason: "already killed", by };
@@ -515,6 +543,7 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
         testCommand,
         existingTestFile: unit.tests[0]!,
       };
+      await lintCommitted();
       const attempt = item.attempts + 1;
       const ladder = ladderOf(config);
       const all = ladder.flatMap(rungModels);
@@ -554,19 +583,23 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       let testCode = readText(file);
       const fail = (reason: string): Verdict => ({ skipped: false, ok: false, reason, testCode });
 
-      // Stryker's own leftovers are not the writer's work.
-      const theirs = (p: string) => p !== graveyardFile && !p.startsWith(".stryker-tmp/");
-      // New untracked paths are a writer's scratch copies. Removed first, so that no link is
-      // left for the restoring below to write through.
-      const untracked = (await status(targetDir)).filter((e) => e.index === "?" && theirs(e.path) && !graveyardFiles.has(e.path));
-      const removed = await removeUntracked(targetDir, untracked.map((e) => e.path), graveyardFiles);
-      if (removed.length > 0) {
-        log.log("hunter", `removed ${removed.length} scratch path(s) the writer left`, { key, label, paths: removed });
-      }
-      const changed = (await changedPaths(targetDir)).filter(theirs);
-      for (const other of changed) await resetFile(targetDir, other);
-      // Another unit's graveyard file is allowed to differ, but nothing unverified is kept.
-      const touched = changed.filter((p) => !graveyardFiles.has(p));
+      /** Undoes every change but the graveyard file's and returns the files that may not change. */
+      const undoOthers = async (): Promise<string[]> => {
+        // Stryker's own leftovers are not the writer's work.
+        const theirs = (p: string) => p !== graveyardFile && !p.startsWith(".stryker-tmp/");
+        // New untracked paths are a writer's scratch copies. Removed first, so that no link is
+        // left for the restoring below to write through.
+        const untracked = (await status(targetDir)).filter((e) => e.index === "?" && theirs(e.path) && !graveyardFiles.has(e.path));
+        const removed = await removeUntracked(targetDir, untracked.map((e) => e.path), graveyardFiles);
+        if (removed.length > 0) {
+          log.log("hunter", `removed ${removed.length} scratch path(s) the writer left`, { key, label, paths: removed });
+        }
+        const changed = (await changedPaths(targetDir)).filter(theirs);
+        for (const other of changed) await resetFile(targetDir, other);
+        // Another unit's graveyard file is allowed to differ, but nothing unverified is kept.
+        return changed.filter((p) => !graveyardFiles.has(p));
+      };
+      const touched = await undoOthers();
       if (touched.length > 0) return fail(`writer touched ${touched.join(", ")}`);
 
       const before = await committedText(targetDir, graveyardFile);
@@ -589,6 +622,22 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
           key,
           tests: restored.dropped,
         });
+      }
+
+      const { lintCommand, lintFixCommand } = config.target;
+      const record = lintRecords(nightDir)[unit.name];
+      if (lintCommand !== undefined && !(record?.hash === keyHash(before) && !record.passed)) {
+        if (lintFixCommand !== undefined) {
+          // Its exit code does not matter: lintCommand judges what it leaves.
+          await runLint(targetDir, lintFixCommand, graveyardFile, TEST_TIMEOUT_MS);
+          signal?.throwIfAborted();
+          testCode = readText(file);
+          const fixed = await undoOthers();
+          if (fixed.length > 0) return fail(`writer touched ${fixed.join(", ")}`);
+        }
+        const linted = await runLint(targetDir, lintCommand, graveyardFile, TEST_TIMEOUT_MS);
+        signal?.throwIfAborted();
+        if (!linted.passed) return fail(`lint: ${linted.output}`);
       }
       const names = testNames(testCode);
 

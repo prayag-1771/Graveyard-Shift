@@ -12,6 +12,10 @@ export interface TargetConfig {
   nightBranchPrefix: string;
   install: string;
   testCommand: string;
+  /** The target's linter, run on a graveyard file as testCommand is; {files} stands for the file. */
+  lintCommand?: string;
+  /** Runs before lintCommand and may change only the graveyard file. */
+  lintFixCommand?: string;
   graveyardFile: string;
   verifyEnv: Record<string, string>[];
   /** The mutation engine; absent means stryker. */
@@ -247,6 +251,10 @@ function readTarget(v: Validator, value: unknown, at = "target"): TargetConfig {
   const t = v.object(value, at);
   const testCommand = v.matching(t.testCommand, `${at}.testCommand`, /\{tests\}/, 'a command containing "{tests}"');
   const engine = t.engine === undefined ? undefined : v.oneOf(t.engine, `${at}.engine`, ["stryker", "mutmut"]);
+  const lint: Pick<TargetConfig, "lintCommand" | "lintFixCommand"> = {};
+  for (const key of ["lintCommand", "lintFixCommand"] as const) {
+    if (t[key] !== undefined) lint[key] = v.matching(t[key], `${at}.${key}`, /\{files\}/, 'a command containing "{files}"');
+  }
   // pytest finds a Python graveyard file by its name, which therefore has a default.
   const named = t.graveyardFile ?? (engine === "mutmut" ? "{testDir}/test_{name}_graveyard.py" : undefined);
   const graveyardFile = v.matching(named, `${at}.graveyardFile`, /\{name\}/, 'a path containing "{name}"');
@@ -271,6 +279,7 @@ function readTarget(v: Validator, value: unknown, at = "target"): TargetConfig {
     nightBranchPrefix: v.string(t.nightBranchPrefix, `${at}.nightBranchPrefix`),
     install: v.string(t.install, `${at}.install`),
     testCommand,
+    ...lint,
     graveyardFile,
     verifyEnv,
     ...(engine && { engine }),
