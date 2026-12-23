@@ -140,8 +140,12 @@ Steps:
    `graveyard: <mutator> at L<line> <short description>` to the graveyard file.
 5. **verify** (tool step, no model): all of these must hold, or the step returns `{ ok: false,
    reason }`:
-   1. `git status --porcelain` in the target shows changes only to graveyard files. Anything else
-      is reverted, and the attempt fails with "writer touched <path>".
+   1. `git status --porcelain` in the target shows changes only to graveyard files. A tracked file
+      that changed is reverted, and the attempt fails with "writer touched <path>". New untracked
+      paths (a writer's scratch copies) are deleted instead, without following links and only inside
+      the target, and the log says `removed <n> scratch path(s) the writer left`; the attempt goes on.
+      On the first real night Tirion copied the source into `mutant-tmp/` to try the mutant, and the
+      attempt was thrown away for it.
    1a. Every test already committed in the graveyard file is still there, by name. A test the
       writer dropped is put back from HEAD (its whole `test(...)` block, appended at the end), and
       the log says `put back <n> earlier test(s) the writer dropped`. On the trial night a free
@@ -241,6 +245,14 @@ from step 2, the triage hint, earlier failures, and these rules:
 - Add exactly one `test(...)` block that passes on the current code and would fail on the mutated
   line. Assert on behaviour (return values, thrown errors), not on implementation details.
 - Match the style and imports of the existing test file.
+- To run the mutated code, copy what you need to a folder in the system temp folder, outside the
+  repo, and delete it afterwards. Leave nothing in the repo but the graveyard file.
+- If you find that no test can catch this mutant, say why in your answer and add no test.
+
+When a writer ends without adding a test, the attempt fails with `writer added no test: <its answer,
+first 300 characters, on one line>`, so the next attempt's writer and the morning report see the
+reason (the earlier text was only `writer added no test`, which hid a sound argument Tirion made on
+the first real night).
 
 **Tirion writer** (`src/agents/tirionWriter.ts`): Omega's `CommandSubagentRunner` with
 `createShellSubagentProfile({ command: <tirion path>, args: [...], env, timeoutMs: 600_000 })` and a
@@ -357,6 +369,11 @@ spend is not counted, and the provider's own quota (above) is the real limit.
   05:47 sonar    quality gate on PR #3: PASSED
   06:30 report   morning report written
   ```
+
+  A `kill-mutant` job is named `<unit> <mutator> at L<line>:<column>` in the log, the dashboard and
+  the report (column from 1), because one line can hold several mutants with the same mutator: on
+  the first real night two Regex mutants on line 3 of customParseFormat both showed as "at L3". Test
+  names and commit subjects keep `at L<line>`.
 
   Agents are named `scout`, `mutator`, `hunter` (the writer and verifier), `triage`, `sonar`,
   `report` and `system`. This file is committed after the night as the run log.
