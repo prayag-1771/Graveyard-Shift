@@ -163,6 +163,21 @@ Steps:
       model rewrote the file without the earlier test 13 times in a row, and each cost an attempt.
       Only when putting a test back makes the file fail to parse does the attempt fail, with
       "writer removed an earlier test".
+   1b. **The target's own linter**, when `target.lintCommand` is set: a command containing
+      `{files}`, run in the target the same way as `testCommand`. If `target.lintFixCommand` is also
+      set, it runs first on the graveyard file and may change only that file. Then `lintCommand`
+      runs on the graveyard file; if it fails, the attempt fails with `lint: <the first 600
+      characters of its output>`, so the next attempt's writer sees the errors. Before a unit's
+      first write of the night, the crew runs `lintCommand` on the graveyard file as committed (when
+      it exists). If that already fails, the log says once `not linting <file>: it fails lint as
+      committed`, and that unit's tests are not linted that night; the result is kept in
+      `runs/<night>/lint.json` with the committed file's hash, so it is checked once per version.
+      Both keys are optional; the Python engine sets neither. For dayjs:
+      `"lintCommand": "npx eslint --rule linebreak-style:off {files}"` and
+      `"lintFixCommand": "npx eslint --fix --rule linebreak-style:off {files}"` (git on Windows
+      checks files out with CRLF line endings; dayjs's CI checks them on Linux). On the first real
+      night there was no such step, and three of the six graveyard files in PR #3 failed dayjs's
+      eslint (unused imports), so the PR's lint check failed until they were fixed by hand.
    2. The graveyard file passes against the original code three times in a row, once under each
       environment in `target.verifyEnv` (for dayjs, three time zones), so a test that depends on
       the machine's clock or time zone is rejected.
