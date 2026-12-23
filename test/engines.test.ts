@@ -34,7 +34,8 @@ async function setup(t: TestContext) {
   const file = path.join(dir, "graveyard.config.json");
   const raw = JSON.parse(readFileSync(file, "utf8"));
   raw.target = { ...raw.target, dir: "work/target", engine: "mutmut", testCommand: "python -m pytest {tests}" };
-  raw.target.verifyEnv = [{ TZ: "UTC" }];
+  // pytest loads every plugin installed on the machine; the fixture needs none of them.
+  raw.target.verifyEnv = [{ TZ: "UTC", PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1" }];
   delete raw.target.graveyardFile;
   raw.units = [unit];
   raw.writer = "omega";
