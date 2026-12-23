@@ -77,7 +77,7 @@ src/jobs/mutateUnit.ts     job: run Stryker on a unit, enqueue its survivors
 src/jobs/killMutant.ts     job: the kill-mutant workflow (section 7)
 src/jobs/rescoreUnit.ts    job: re-run Stryker on a unit after the night's tests
 src/agents/triage.ts       Omega agent: killable or equivalent?
-src/agents/omegaWriter.ts  Omega agent that writes a test (fallback writer)
+src/agents/omegaWriter.ts  Omega agent that writes a test
 src/agents/tirionWriter.ts Tirion as a CLI subagent (main writer)
 src/tools/stryker.ts       run Stryker, parse its JSON report
 src/tools/git.ts           status, reset a file, commit, find a commit by trailer, push
