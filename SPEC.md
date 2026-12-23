@@ -557,6 +557,13 @@ review, commit.
    ("on `<case>` the original gives `<a>`, the mutant gives `<b>`"). Without one, triage decides,
    and it is told that `<n>` probe cases found no difference; an `equivalent` verdict stores that
    count as evidence in the ledger and the report.
+6. **Enough evidence.** An `equivalent` verdict is accepted only when at least `witness.minCases`
+   (default 10) probe cases ran on both versions with no difference. With fewer, the prober is asked
+   for one more round aimed at what triage says the mutant changes; if there are still fewer cases,
+   the mutant is treated as killable and goes to the writers, who get triage's reason as a note. The
+   log says `not enough evidence for equivalent (<n> probe cases); trying to write a test`. On the
+   first real night triage called a loop-bound mutant equivalent on 3 probe cases, with the reason
+   that hour 24 is "rarely or never" used, which is a guess, not evidence.
 
 A probe that does not finish within `witness.timeoutMs` (default 120 000), or that fails on the
 original code, counts as a round without a witness; its error goes to the prober's next round.
