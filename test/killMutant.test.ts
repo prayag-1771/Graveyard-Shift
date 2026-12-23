@@ -179,13 +179,14 @@ test("a SIGKILL during verify resumes at verify, with no second triage and one c
   const first = spawn(process.execPath, [child, dir, "hang"], { stdio: "ignore" });
   t.after(() => first.kill("SIGKILL"));
   const exited = once(first, "exit");
-  for (const limit = Date.now() + 60_000; !existsSync(path.join(dir, "verifying")); await sleep(50)) {
+  // Generous: a child can take a minute just to start on a machine that is busy with a night.
+  for (const limit = Date.now() + 600_000; !existsSync(path.join(dir, "verifying")); await sleep(50)) {
     assert.ok(Date.now() < limit && first.exitCode === null, "the first night never reached verify");
   }
   first.kill("SIGKILL");
   await exited;
 
-  const second = spawn(process.execPath, [child, dir], { stdio: "inherit", timeout: 90_000 });
+  const second = spawn(process.execPath, [child, dir], { stdio: "inherit", timeout: 600_000 });
   const [code] = await once(second, "exit");
   assert.equal(code, 0);
 

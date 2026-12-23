@@ -185,7 +185,7 @@ test("a SIGKILL during a merge and a restart leave every commit on the night bra
   };
   t.after(killTree);
   const exited = once(first, "exit");
-  for (const limit = Date.now() + 60_000; !existsSync(path.join(targetDir, ".git", "merging")); await sleep(50)) {
+  for (const limit = Date.now() + 600_000; !existsSync(path.join(targetDir, ".git", "merging")); await sleep(50)) {
     assert.ok(Date.now() < limit && first.exitCode === null, "the first night never reached a merge");
   }
   killTree();

@@ -102,6 +102,8 @@ export interface FleetTargetConfig {
 export interface GraveyardConfig {
   /** Parallel workers; absent means DEFAULT_WORKERS. */
   workers?: number;
+  /** false lets the machine sleep during a night; absent means true. */
+  awake?: boolean;
   /** Absent means WITNESS_DEFAULTS. */
   witness?: WitnessConfig;
   /** Absent means DISK_DEFAULTS. */
@@ -443,6 +445,11 @@ export function validateConfig(raw: unknown, source = "graveyard.config.json"): 
     };
     const { minFreeMb: min, stopFreeMb: stop } = config.disk;
     if (min && stop >= min) v.errors.push("disk.stopFreeMb: must be below disk.minFreeMb");
+  }
+
+  if (raw.awake !== undefined) {
+    if (typeof raw.awake !== "boolean") v.fail("awake", "true or false", raw.awake);
+    config.awake = raw.awake !== false;
   }
 
   if (raw.tracing !== undefined) {

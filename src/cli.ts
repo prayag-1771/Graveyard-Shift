@@ -4,6 +4,7 @@ import path from "node:path";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import { ladderOf } from "./agents/ladder.ts";
 import { findTirion } from "./agents/tirionWriter.ts";
+import { keepAwake, lidWarning, type System } from "./awake.ts";
 import { ConfigError, loadConfig, modelList, pathInside, selectUnits, type LoadedConfig } from "./config.ts";
 import { DEFAULT_PORT, startDashboard } from "./dashboard/server.ts";
 import { DiskError, freeSpace, type Statfs } from "./disk.ts";
@@ -13,9 +14,10 @@ import { killMutantJob } from "./jobs/killMutant.ts";
 import { mutateUnitJob } from "./jobs/mutateUnit.ts";
 import { safeText } from "./log.ts";
 import { rescoreUnitJob } from "./jobs/rescoreUnit.ts";
-import { listNights, moneySpent, rankUnits, readJson, runNight } from "./night.ts";
+import { listNights, moneySpent, rankUnits, readJson, resumableNight, runNight } from "./night.ts";
 import { countJobs, holderPid, jobLabel, readQueueItems, unitOf } from "./queue.ts";
 import { writeMorningReport } from "./report/morningReport.ts";
+import { installSchedule, removeSchedule } from "./schedule.ts";
 import { setupFork } from "./setupFork.ts";
 import { LEDGER_NAME, LEDGER_NAME_RULE, ledgerPath } from "./state/ledger.ts";
 
@@ -27,6 +29,10 @@ Commands:
   setup-fork [--force]                     Add the Sonar workflow to the fork's base branch, once
   plan                                     Print the ranked units and tonight's work; changes nothing
   night [--until HH:MM] [--budget-usd N]   Run (or resume) tonight's shift
+  night --resume-only [--until HH:MM]      Resume an unfinished night inside its window, else exit
+  schedule install --at HH:MM [--until HH:MM]
+                                           Start a night every day, and resume one at logon
+  schedule remove                          Undo schedule install
   status                                   Queue counts, current job, money spent
   report [--night <name>]                  Rebuild the morning report
   dashboard [--port N] [--night <name>]    Serve a live page on 127.0.0.1 (port 4321)
@@ -53,7 +59,15 @@ const LEDGER: ParseArgsOptionsConfig = { ledger: { type: "string" } };
 const COMMANDS: Record<string, ParseArgsOptionsConfig> = {
   "setup-fork": { ...CONFIG, force: { type: "boolean" } },
   plan: UNITS,
-  night: { ...UNITS, ...LEDGER, until: { type: "string" }, "budget-usd": { type: "string" } },
+  night: {
+    ...UNITS,
+    ...LEDGER,
+    until: { type: "string" },
+    "budget-usd": { type: "string" },
+    "resume-only": { type: "boolean" },
+  },
+  "schedule install": { ...CONFIG, at: { type: "string" }, until: { type: "string" } },
+  "schedule remove": {},
   status: { ...UNITS, ...LEDGER },
   report: { ...NIGHT, ...LEDGER },
   dashboard: { ...NIGHT, port: { type: "string" } },
@@ -85,6 +99,9 @@ function checkValues(values: Record<string, unknown>): void {
   const budget = values["budget-usd"];
   if (typeof until === "string" && !/^([01]\d|2[0-3]):[0-5]\d$/.test(until)) {
     throw new Error("--until must be a time as HH:MM");
+  }
+  if (typeof values.at === "string" && !/^([01]\d|2[0-3]):[0-5]\d$/.test(values.at)) {
+    throw new Error("--at must be a time as HH:MM");
   }
   if (typeof budget === "string" && !(Number.isFinite(Number(budget)) && Number(budget) > 0)) {
     throw new Error("--budget-usd must be a positive number");
@@ -128,8 +145,28 @@ async function freeLines(config: LoadedConfig, statfs?: Statfs): Promise<string[
   return spaces.map(({ folder, drive, freeMb }) => `Free space for ${folder}: ${freeMb} MB on ${drive}`);
 }
 
-async function night(rootDir: string, values: Record<string, unknown>, output: Output, statfs?: Statfs): Promise<void> {
+/** What the tests replace, so that they reach neither the machine's settings nor a real night. */
+export interface Machine extends System {
+  night?: typeof runNight;
+}
+
+async function night(
+  rootDir: string,
+  values: Record<string, unknown>,
+  output: Output,
+  statfs: Statfs | undefined,
+  machine: Machine,
+): Promise<void> {
   const { config, units } = load(rootDir, values);
+  if (values["resume-only"] === true) {
+    const until = (values.until as string | undefined) ?? config.until;
+    const runsDir = path.join(rootDir, "runs");
+    const found = resumableNight(runsDir, until, Date.now(), values.night as string | undefined);
+    if ("why" in found) {
+      output.out(block([`Nothing to resume: ${found.why}.`]));
+      return;
+    }
+  }
   // Better to stop now than to use up every mutant's attempts on a missing program.
   const uses = [...ladderOf(config), ...modelList(config.models.triage)];
   if (uses.includes("tirion") && !findTirion(config.env)) {
@@ -143,8 +180,13 @@ async function night(rootDir: string, values: Record<string, unknown>, output: O
   };
   process.once("SIGINT", onSigint);
   try {
-    await (config.targets ? runFleet : runNight)({
+    await (machine.night ?? (config.targets ? runFleet : runNight))({
       config,
+      attend: async (log) => {
+        const warning = await lidWarning(machine);
+        if (warning) log.log("system", warning);
+        return config.awake === false ? () => {} : keepAwake(log, machine);
+      },
       handlers: { "mutate-unit": mutateUnitJob(), "kill-mutant": killMutantJob(), "rescore-unit": rescoreUnitJob() },
       finish: finishNight,
       statfs,
@@ -220,7 +262,13 @@ async function targetPlan(config: LoadedConfig, units: string[] | undefined, nig
 }
 
 /** Prints what a night would do; writes nothing. */
-async function plan(rootDir: string, values: Record<string, unknown>, output: Output, statfs?: Statfs): Promise<void> {
+async function plan(
+  rootDir: string,
+  values: Record<string, unknown>,
+  output: Output,
+  statfs: Statfs | undefined,
+  machine: Machine,
+): Promise<void> {
   const { config, units } = load(rootDir, values);
   const runsDir = path.join(rootDir, "runs");
   const named = values.night as string | undefined;
@@ -240,7 +288,27 @@ async function plan(rootDir: string, values: Record<string, unknown>, output: Ou
     lines.push(...(await targetPlan(view.config, own, named ?? "<date>")));
   }
   lines.push(...(await freeLines(config, statfs)));
+  const warning = await lidWarning(machine);
+  if (warning) lines.push(warning);
   output.out(block(lines));
+}
+
+async function schedule(
+  action: "install" | "remove",
+  rootDir: string,
+  values: Record<string, unknown>,
+  output: Output,
+  machine: Machine,
+): Promise<void> {
+  if (action === "remove") return output.out(block(await removeSchedule(machine)));
+  const { config } = load(rootDir, values);
+  const request = {
+    rootDir: path.resolve(rootDir),
+    at: values.at as string,
+    until: (values.until as string | undefined) ?? config.until,
+    config: values.config as string | undefined,
+  };
+  output.out(block(await installSchedule(request, machine)));
 }
 
 function report(rootDir: string, values: Record<string, unknown>, output: Output): void {
@@ -318,11 +386,16 @@ export async function run(
   statfs?: Statfs,
   /** Stops the dashboard, as Ctrl+C does. */
   signal?: AbortSignal,
+  machine: Machine = {},
 ): Promise<number> {
-  const [command, ...rest] = argv;
+  let [command, ...rest] = argv;
   if (command === undefined || command === "help" || argv.includes("--help") || argv.includes("-h")) {
     output.out(HELP);
     return 0;
+  }
+  if (command === "schedule") {
+    command = `schedule ${rest[0] ?? ""}`.trim();
+    rest = rest.slice(1);
   }
   const options = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : undefined;
   if (options === undefined) {
@@ -333,15 +406,18 @@ export async function run(
   try {
     values = parseArgs({ args: rest, options, allowPositionals: false }).values;
     checkValues(values);
+    if (command === "schedule install" && values.at === undefined) throw new Error("--at HH:MM is needed");
   } catch (error) {
     // The parser's message quotes the argument it rejects.
     output.err(`${command}: ${safeText((error as Error).message)}`);
     return 2;
   }
   try {
-    if (command === "night") await night(rootDir, values, output, statfs);
+    if (command === "night") await night(rootDir, values, output, statfs, machine);
+    else if (command === "schedule install") await schedule("install", rootDir, values, output, machine);
+    else if (command === "schedule remove") await schedule("remove", rootDir, values, output, machine);
     else if (command === "status") await status(rootDir, values, output, statfs);
-    else if (command === "plan") await plan(rootDir, values, output, statfs);
+    else if (command === "plan") await plan(rootDir, values, output, statfs, machine);
     else if (command === "report") report(rootDir, values, output);
     else if (command === "dashboard") await dashboard(rootDir, values, output, statfs, signal);
     else await fork(rootDir, values, output);

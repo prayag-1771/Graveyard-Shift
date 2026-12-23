@@ -121,10 +121,36 @@ node src/cli.ts night --until 07:00
 | --- | --- |
 | `plan` | Prints the ranked units and tonight's work. Changes nothing. |
 | `night [--until HH:MM] [--budget-usd N]` | Runs or resumes tonight's shift. |
+| `night --resume-only [--until HH:MM]` | Resumes an unfinished night inside its window, else exits. |
+| `schedule install --at HH:MM [--until HH:MM]` | Starts a night every day (see below). |
+| `schedule remove` | Undoes `schedule install`. |
 | `status` | Queue counts, the current job, money spent. |
 | `report [--night <name>]` | Rebuilds the morning report. |
 | `dashboard [--port N] [--night <name>]` | A live page of the night on `127.0.0.1`; only reads. |
 | `setup-fork [--force]` | Adds the SonarQube workflow to the fork's base branch. |
+
+## Run it every night
+
+```
+node src/cli.ts schedule install --at 01:30 --until 08:30
+```
+
+On Windows this creates two Task Scheduler tasks: one starts the night daily, one resumes an
+unfinished night when you log on. They run as you, only while you are logged on. On Linux and macOS
+it prints two crontab lines for you to add.
+
+While a night runs, the machine is asked not to sleep when idle (`"awake": false` in the config
+turns that off). Closing a laptop lid can still put it to sleep: `plan` warns when it will.
+
+### On GitHub Actions
+
+1. Add a self-hosted runner to the repo that holds `graveyard.config.json`. It needs git, a git
+   identity for commits, and push access to the fork.
+2. Copy `templates/graveyard-nightly.yml` to `.github/workflows/`.
+3. Add the secrets `GEMINI_API_KEY`, `SONAR_TOKEN`, `GRAVEYARD_GITHUB_TOKEN` (a token that can open
+   the pull request) and, to send traces, `FI_API_KEY` and `FI_SECRET_KEY`.
+4. If the writer is Tirion, install and sign in to it on the runner.
+5. Set the cron time in the workflow (UTC) and `until` in the config.
 
 ## Tools
 

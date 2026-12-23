@@ -102,7 +102,8 @@ export class ModelQuota {
   /** The deferral until the first of these models is free again. */
   deferral(models: string[]): RateLimitError {
     const [first] = [...models].sort((a, b) => this.freeAt(a) - this.freeAt(b));
-    return new RateLimitError(first!, Math.max(0, this.freeAt(first!) - this.now()));
+    // A short limit can run out before this is asked; a deferral is still a wait, never "0 s".
+    return new RateLimitError(first!, Math.max(1, this.freeAt(first!) - this.now()));
   }
 }
 

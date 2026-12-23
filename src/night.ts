@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { JsonObject, TraceSink } from "@future-agi/omega-core";
 import type { LeasedWork, WorkQueue, WorkQueueItem } from "@future-agi/omega-core/harness-os-process-queue";
 import { readWriterRecord } from "./agents/ladder.ts";
+import { sleepMessage, watchSleep } from "./awake.ts";
 import { DeferredError } from "./agents/rateLimit.ts";
 import { DEFAULT_WORKERS, secretValues, selectUnits, type LoadedConfig, type UnitConfig } from "./config.ts";
 import { checkDisk, DiskError, fullMessage, lowMessage, type Statfs } from "./disk.ts";
@@ -21,6 +22,7 @@ import {
   jobLabel,
   leaseNext,
   mutantOf,
+  readQueueItems,
   startHeartbeat,
   unitOf,
   type JobKind,
@@ -112,6 +114,8 @@ export interface NightOptions {
   retryMs?: number;
   /** Set when this night is one target's part of a fleet. */
   fleet?: FleetPart;
+  /** Called once the night is this process's to run; what it returns is called at the end. */
+  attend?: (log: NightLog) => Promise<() => void>;
 }
 
 /** A target's share of a fleet's night. */
@@ -189,6 +193,32 @@ export function listNights(runsDir: string): string[] {
   return readdirSync(runsDir)
     .filter((name) => /^\d{4}-\d{2}-\d{2}$/.test(name))
     .sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * The night `night --resume-only` would resume, or why it has nothing to do: a night with a queue,
+ * not finished, whose window the clock is still in. Reads only.
+ */
+export function resumableNight(
+  runsDir: string,
+  until: string,
+  now: number,
+  name?: string,
+): { night: string } | { why: string } {
+  const night = name ?? listNights(runsDir).at(-1);
+  if (night === undefined) return { why: "no night has run yet" };
+  const dir = path.join(runsDir, night);
+  const state = readJson<NightState>(path.join(dir, "night.json"));
+  // A fleet's night keeps a queue per target, one folder down.
+  const folders = existsSync(dir)
+    ? [dir, ...readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? [path.join(dir, e.name)] : []))]
+    : [];
+  if (!state || !folders.some((folder) => readQueueItems(folder).length > 0)) return { why: `night ${night} has no queue` };
+  if (state.finishedAt !== undefined) return { why: `night ${night} is finished` };
+  if (now < state.startedAt || now >= nextOccurrence(state.startedAt, until)) {
+    return { why: `the window of night ${night} has passed` };
+  }
+  return { night };
 }
 
 /**
@@ -793,12 +823,16 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
 
   // Not before the leases are reclaimed: another process may turn out to be running this night.
   let started = false;
+  let release: (() => void) | undefined;
+  // By the real clock, whatever clock the night was given: timers only stop for real sleep.
+  const stopWatching = watchSleep((slept) => log.log("system", sleepMessage(slept), { event: "slept", ...slept }));
   try {
     let stoppedByDisk = false;
     // First, as it stops here when another process is running this night.
     if (queue.size() > 0) await reclaimStaleLeases(context, queues.all, now, signal);
     started = true;
     log.note("system", "night process started", { event: "start", workers, budgetUsd: context.budgetUsd });
+    release = await options.attend?.(log);
     if (resumed && !signal?.aborted) await recoverTarget(context.targetDir, `${branch.prefix}${night}`, workers);
     // Before anything reads the target: a killed probe may have left a mutant in it.
     for (const file of await restoreLeftovers(runsDir, context.targetDir, config.target.name, part !== undefined)) {
@@ -841,7 +875,9 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
     }
     return "finished";
   } finally {
+    release?.();
     try {
+      stopWatching();
       if (started) log.note("system", "night process ended", { event: "end" });
     } catch {
       // A full disk must not hide why the night ended.

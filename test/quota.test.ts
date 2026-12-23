@@ -22,6 +22,16 @@ import { goodTest, makeTarget, mutant, triageReply, unit } from "./fixtures/kill
 import { projectConfig } from "./fixtures/night-project.ts";
 import { allJobs } from "./fixtures/night-project.ts";
 
+test("a limit that ran out before the deferral was worked out is not a wait of 0 s", async (t) => {
+  const dir = await makeTarget();
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  let time = 0;
+  const quota = new ModelQuota(dir, createNightLog(dir), () => time);
+  quota.takeOut("test:a", 200, undefined, "writer", ["test:a"]);
+  time = 1000;
+  assert.match(quota.deferral(["test:a"]).message, /^test:a rate-limited, retrying in 1 s$/);
+});
+
 const START = new Date(2026, 11, 23, 1, 0).getTime();
 
 const daily = (delay = "44139s") =>

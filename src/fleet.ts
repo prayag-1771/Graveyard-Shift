@@ -140,7 +140,10 @@ export async function runFleet(options: NightOptions): Promise<"finished" | "sto
   });
   // One trace sink per process, whatever the number of targets.
   const tracing = createTracing(nightDir, config, log);
+  let release: (() => void) | undefined;
   try {
+    // Once for the whole fleet, not once per target.
+    release = await options.attend?.(log);
     const views = fleetViews(config);
     const ranked = await rank(views, options.fetch);
     const known = (state.order ?? []).filter((name) => views.some((view) => view.name === name));
@@ -202,7 +205,8 @@ export async function runFleet(options: NightOptions): Promise<"finished" | "sto
       log.log("system", `target ${view.name}: ${minutes} minutes and $${slot.budgetUsd.toFixed(2)}`);
       try {
         const fleet = { night, dir: dirOf(view), root: nightDir, name: view.name, slot, trace: tracing.sink };
-        const result = await runNight({ ...options, config: view.config, units: unitsOf(view), night, fleet });
+        const target = { ...options, config: view.config, units: unitsOf(view), night, fleet, attend: undefined };
+        const result = await runNight(target);
         if (result === "stopped") return "stopped";
       } catch (error) {
         if (error instanceof NightRunningError || error instanceof DiskError) throw error;
@@ -228,6 +232,7 @@ export async function runFleet(options: NightOptions): Promise<"finished" | "sto
     }
     return "finished";
   } finally {
+    release?.();
     await tracing.close();
   }
 }

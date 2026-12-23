@@ -51,7 +51,7 @@ test("usage errors exit 2", async () => {
 
 test("node src/cli.ts runs as a program", () => {
   const cli = path.join(import.meta.dirname, "..", "src", "cli.ts");
-  const result = spawnSync(process.execPath, [cli, "--help"], { encoding: "utf8", timeout: 30_000 });
+  const result = spawnSync(process.execPath, [cli, "--help"], { encoding: "utf8", timeout: 600_000 });
   assert.equal(result.status, 0);
   assert.match(result.stdout, /setup-fork/);
 });

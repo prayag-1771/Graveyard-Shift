@@ -1,0 +1,58 @@
+# Graveyard Shift on a self-hosted runner. Copy to .github/workflows/ in the repository that
+# holds graveyard.config.json. Install steps are in the README.
+name: Graveyard Shift
+
+on:
+  schedule:
+    # UTC.
+    - cron: "30 1 * * *"
+  workflow_dispatch:
+
+# Two nights never overlap; a new one waits for the one that is running.
+concurrency:
+  group: graveyard-shift
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  night:
+    runs-on: self-hosted
+    timeout-minutes: 720
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      FI_API_KEY: ${{ secrets.FI_API_KEY }}
+      FI_SECRET_KEY: ${{ secrets.FI_SECRET_KEY }}
+      # A token that can push to the fork and open the pull request there.
+      GITHUB_TOKEN: ${{ secrets.GRAVEYARD_GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Keeps the target clone in work/ from one night to the next.
+          clean: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - id: night
+        run: node -e "require('fs').appendFileSync(process.env.GITHUB_OUTPUT, 'date=' + new Date().toLocaleDateString('sv') + '\n')"
+      # Restore and save are separate steps, so that a cancelled job still saves its night.
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            runs
+            state
+          key: graveyard-${{ steps.night.outputs.date }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            graveyard-${{ steps.night.outputs.date }}-
+            graveyard-
+      - run: node src/cli.ts night
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: |
+            runs
+            state
+          key: graveyard-${{ steps.night.outputs.date }}-${{ github.run_id }}-${{ github.run_attempt }}

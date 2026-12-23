@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from
 import path from "node:path";
 import type { WorkQueueItem } from "@future-agi/omega-core/harness-os-process-queue";
 import { readWriterRecord } from "../agents/ladder.ts";
+import { leaseGaps, mergeSleeps, type Sleep } from "../awake.ts";
 import { readModelUse } from "../agents/quota.ts";
 import { secretValues, type LoadedConfig } from "../config.ts";
 import { DISK_LOW } from "../disk.ts";
@@ -39,6 +40,7 @@ interface Event {
   message: string;
   /** Written for the dashboard only. */
   note?: boolean;
+  detail?: { event?: string; from?: number; to?: number };
 }
 
 /** A kill can leave a torn last line. */
@@ -62,20 +64,39 @@ function dateTime(time: number): string {
   return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${formatTime(date)}`;
 }
 
+/** The sleeps the night's timer logged and those the queue files show. */
+function sleepsOf(nightDir: string, events: Event[]): Sleep[] {
+  const restarts = events.filter((event) => event.message.startsWith("restart: ")).map((event) => Date.parse(event.time));
+  const logged = events.flatMap(({ detail }) =>
+    detail?.event === "slept" ? [{ from: detail.from!, to: detail.to! }] : [],
+  );
+  return mergeSleeps([...logged, ...leaseGaps(nightDir, restarts)]);
+}
+
+function sleptLine({ from, to }: Sleep): string {
+  const minutes = Math.floor((to - from) / 60_000);
+  const hours = Math.floor(minutes / 60);
+  const length = `${hours > 0 ? `${hours} h ` : ""}${minutes % 60} min`;
+  return `Slept: ${formatTime(new Date(from))} to ${formatTime(new Date(to))} (${length})`;
+}
+
 /** Start, end, time actually running and each restart with the steps it resumed from. */
-function timeline(events: Event[]) {
+function timeline(events: Event[], sleeps: Sleep[]) {
   // The report's own events are left out, so that rebuilding it later gives the same times.
   // Nor does the line a process logs before it knows it is a restart: it would count the downtime.
   const work = events.filter((event) => !event.note && event.agent !== "report" && !event.message.startsWith("tracing to "));
   const restarts: { at: number; resumed: string[] }[] = [];
   let worked = 0;
+  /** The time of a stretch the process was up, without what the machine slept of it. */
+  const awake = (from: number, to: number) =>
+    sleeps.reduce((left, sleep) => left - Math.max(0, Math.min(to, sleep.to) - Math.max(from, sleep.from)), to - from);
   let segmentStart = Date.parse(work[0]?.time ?? "");
   let previous = segmentStart;
   for (const event of work) {
     const at = Date.parse(event.time);
     if (event.message.startsWith("restart: ")) {
       // The time the process was down is not time worked.
-      worked += previous - segmentStart;
+      worked += awake(segmentStart, previous);
       segmentStart = at;
       restarts.push({ at, resumed: [] });
     }
@@ -84,7 +105,7 @@ function timeline(events: Event[]) {
     previous = at;
   }
   if (work.length === 0) return undefined;
-  worked += previous - segmentStart;
+  worked += awake(segmentStart, previous);
   return { start: Date.parse(work[0]!.time), end: previous, worked, restarts };
 }
 
@@ -195,7 +216,9 @@ function blocks(nightDir: string, config: LoadedConfig, night: string): Block[] 
   }
 
   result.push({ kind: "heading", text: "What I did" });
-  const time = timeline(readEvents(nightDir));
+  const events = readEvents(nightDir);
+  const sleeps = sleepsOf(nightDir, events);
+  const time = timeline(events, sleeps);
   const done = (kind: string) => items.filter((item) => item.kind === kind && item.state === "done").length;
   const waiting = items.filter((item) => item.state === "queued" || item.state === "leased").length;
   result.push({
@@ -204,6 +227,7 @@ function blocks(nightDir: string, config: LoadedConfig, night: string): Block[] 
       `Start: ${time ? dateTime(time.start) : "unknown"}`,
       `End: ${time ? dateTime(time.end) : "unknown"}`,
       `Hours worked: ${((time?.worked ?? 0) / 3_600_000).toFixed(1)}`,
+      ...sleeps.map(sleptLine),
       `Restarts: ${time?.restarts.length ?? 0}`,
       ...(time?.restarts ?? []).map(
         (r) => `Restarted at ${dateTime(r.at)}: ${r.resumed.length > 0 ? `resumed from ${r.resumed.join("; ")}` : "no step to resume"}`,

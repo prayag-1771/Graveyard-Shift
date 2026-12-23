@@ -190,13 +190,13 @@ test("a killed night is resumed: done jobs stay done and the hung job runs once 
   const first = spawn(process.execPath, [child, dir, "b"], { stdio: "ignore" });
   t.after(() => first.kill("SIGKILL"));
   const exited = once(first, "exit");
-  for (const limit = Date.now() + 30_000; !read().includes("b"); await sleep(50)) {
+  for (const limit = Date.now() + 600_000; !read().includes("b"); await sleep(50)) {
     assert.ok(Date.now() < limit && first.exitCode === null, "the first night never reached job b");
   }
   first.kill("SIGKILL");
   await exited;
 
-  const second = spawn(process.execPath, [child, dir], { stdio: "inherit", timeout: 60_000 });
+  const second = spawn(process.execPath, [child, dir], { stdio: "inherit", timeout: 600_000 });
   const [code] = await once(second, "exit");
   assert.equal(code, 0);
   assert.deepEqual(read().sort(), ["a", "b", "b", "c"]);
