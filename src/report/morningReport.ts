@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from
 import path from "node:path";
 import type { WorkQueueItem } from "@future-agi/omega-core/harness-os-process-queue";
 import { readWriterRecord } from "../agents/ladder.ts";
+import { combined, computeMetrics, flakyLines, metricRows, RESUMED } from "../eval/metrics.ts";
 import { leaseGaps, mergeSleeps, type Sleep } from "../awake.ts";
 import { readModelUse } from "../agents/quota.ts";
 import { secretValues, type LoadedConfig } from "../config.ts";
@@ -100,7 +101,7 @@ function timeline(events: Event[], sleeps: Sleep[]) {
       segmentStart = at;
       restarts.push({ at, resumed: [] });
     }
-    const resumed = /^picked up again from (step \d of \d \(\w+\) for .*)$/.exec(event.message)?.[1];
+    const resumed = RESUMED.exec(event.message)?.[1];
     if (resumed) restarts.at(-1)?.resumed.push(resumed);
     previous = at;
   }
@@ -110,12 +111,6 @@ function timeline(events: Event[], sleeps: Sleep[]) {
 }
 
 const percent = (score: Score | undefined) => (score ? `${score.score.toFixed(1)}%` : "not measured");
-
-/** The score of several units together. */
-function combined(scores: Score[]): number {
-  const total = scores.reduce((sum, s) => sum + s.total, 0);
-  return total === 0 ? 0 : (100 * scores.reduce((sum, s) => sum + s.killed + s.timeout, 0)) / total;
-}
 
 const shorten = (text: string) => {
   const line = text.replace(/\s+/g, " ").trim();
@@ -276,6 +271,11 @@ function blocks(nightDir: string, config: LoadedConfig, night: string): Block[] 
       },
     );
   }
+  const metrics = computeMetrics(nightDir);
+  const flaky = flakyLines(metrics.flaky);
+  if (flaky.length > 0) {
+    needs.push({ kind: "text", text: "Flaky tests (they do not always pass)" }, { kind: "list", items: flaky });
+  }
   if (dead.length > 0) {
     needs.push(
       { kind: "text", text: "Dead jobs (gave up)" },
@@ -306,6 +306,11 @@ function blocks(nightDir: string, config: LoadedConfig, night: string): Block[] 
     needs.push({ kind: "text", text: "Hard to test, consider refactoring" }, { kind: "list", items: hard });
   }
   result.push(...(needs.length > 0 ? needs : [{ kind: "text", text: "Nothing." } as const]));
+
+  result.push(
+    { kind: "heading", text: "Metrics" },
+    { kind: "table", head: ["Metric", "Value"], rows: metricRows(metrics) },
+  );
 
   result.push({ kind: "heading", text: "How to check" });
   const graveyardFiles = config.units

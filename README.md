@@ -127,6 +127,8 @@ node src/cli.ts night --until 07:00
 | `status` | Queue counts, the current job, money spent. |
 | `report [--night <name>]` | Rebuilds the morning report. |
 | `dashboard [--port N] [--night <name>]` | A live page of the night on `127.0.0.1`; only reads. |
+| `eval [--night <date>]` | Runs each graveyard test 10 times and writes `metrics.json` and `results.md`. |
+| `eval ablation [--sample N] [--seed N]` | The same survivors with and without witness search; commits nothing to a branch. |
 | `setup-fork [--force]` | Adds the SonarQube workflow to the fork's base branch. |
 
 ## Run it every night

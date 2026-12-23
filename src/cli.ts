@@ -9,12 +9,16 @@ import { ConfigError, loadConfig, modelList, pathInside, selectUnits, type Loade
 import { DEFAULT_PORT, startDashboard } from "./dashboard/server.ts";
 import { DiskError, freeSpace, type Statfs } from "./disk.ts";
 import { finishNight } from "./finish.ts";
+import { runAblation } from "./eval/ablation.ts";
+import { sweepFlaky, SWEEP_RUNS } from "./eval/flakeSweep.ts";
+import { writeResults } from "./eval/metrics.ts";
 import { fleetViews, runFleet, writeFleetNight } from "./fleet.ts";
+import { git } from "./tools/git.ts";
 import { killMutantJob } from "./jobs/killMutant.ts";
 import { mutateUnitJob } from "./jobs/mutateUnit.ts";
 import { safeText } from "./log.ts";
 import { rescoreUnitJob } from "./jobs/rescoreUnit.ts";
-import { listNights, moneySpent, rankUnits, readJson, resumableNight, runNight } from "./night.ts";
+import { listNights, moneySpent, rankUnits, readJson, resumableNight, runNight, writeJson } from "./night.ts";
 import { countJobs, holderPid, jobLabel, readQueueItems, unitOf } from "./queue.ts";
 import { writeMorningReport } from "./report/morningReport.ts";
 import { installSchedule, removeSchedule } from "./schedule.ts";
@@ -36,6 +40,8 @@ Commands:
   status                                   Queue counts, current job, money spent
   report [--night <name>]                  Rebuild the morning report
   dashboard [--port N] [--night <name>]    Serve a live page on 127.0.0.1 (port 4321)
+  eval [--night <name>]                    Flake sweep and metrics: metrics.json and results.md
+  eval ablation [--sample N] [--seed N]    The same survivors with and without witness search
   help                                     Show this help
 
 Options:
@@ -68,6 +74,8 @@ const COMMANDS: Record<string, ParseArgsOptionsConfig> = {
   },
   "schedule install": { ...CONFIG, at: { type: "string" }, until: { type: "string" } },
   "schedule remove": {},
+  eval: NIGHT,
+  "eval ablation": { ...NIGHT, sample: { type: "string" }, seed: { type: "string" }, "budget-usd": { type: "string" } },
   status: { ...UNITS, ...LEDGER },
   report: { ...NIGHT, ...LEDGER },
   dashboard: { ...NIGHT, port: { type: "string" } },
@@ -113,6 +121,10 @@ function checkValues(values: Record<string, unknown>): void {
     throw new Error("--units needs at least one unit name");
   }
   if (config === "") throw new Error("--config needs a path");
+  for (const name of ["sample", "seed"]) {
+    const value = values[name];
+    if (typeof value === "string" && !/^[1-9]\d{0,8}$/.test(value)) throw new Error(`--${name} must be a positive integer`);
+  }
   const { port } = values;
   if (typeof port === "string" && !(/^\d{1,5}$/.test(port) && Number(port) <= 65535)) {
     throw new Error("--port must be a number from 0 to 65535");
@@ -323,6 +335,71 @@ function report(rootDir: string, values: Record<string, unknown>, output: Output
   output.out(block([files.markdown, files.html]));
 }
 
+/** The night eval is about, and its folder of each target. */
+function evaluated(rootDir: string, values: Record<string, unknown>) {
+  const { config } = load(rootDir, values);
+  const runsDir = path.join(rootDir, "runs");
+  const night = (values.night as string | undefined) ?? listNights(runsDir).at(-1);
+  if (night === undefined) throw new Error("No night has run yet");
+  const nightDir = path.join(runsDir, night);
+  if (!existsSync(nightDir)) throw new Error(`There is no night ${night} in ${runsDir}`);
+  const fleet = isFleetNight(nightDir);
+  const folders = fleet
+    ? fleetViews(config)
+        .map((view) => ({ name: view.name, dir: path.join(nightDir, view.name), config: view.config }))
+        .filter((folder) => existsSync(folder.dir))
+    : [{ dir: nightDir, config }];
+  return { config, night, nightDir, folders, fleet };
+}
+
+async function evaluate(rootDir: string, values: Record<string, unknown>, output: Output): Promise<void> {
+  const { config, night, nightDir, folders, fleet } = evaluated(rootDir, values);
+  for (const folder of folders) {
+    const { target } = folder.config;
+    const targetDir = path.resolve(rootDir, target.dir);
+    if (!existsSync(path.join(targetDir, ".git"))) {
+      output.out(block([`No flake sweep: the target is not cloned (${target.dir}).`]));
+      continue;
+    }
+    const branch = `${target.nightBranchPrefix}${night}`;
+    const exists = (await git(targetDir, ["for-each-ref", "--format=%(refname)", `refs/heads/${branch}`])) !== "";
+    const ref = exists ? branch : "HEAD";
+    output.out(block([`Running each graveyard test file ${SWEEP_RUNS} times per environment on ${ref}...`]));
+    const swept = await sweepFlaky({ config: folder.config, ref });
+    writeJson(path.join(folder.dir, "flake.json"), swept);
+    output.out(block([`${swept.files.length} file(s), ${swept.flaky.length} flaky test(s).`]));
+  }
+  const files = writeResults(nightDir, folders);
+  const report = (fleet ? writeFleetNight : writeMorningReport)(nightDir, config);
+  output.out(block([files.metrics, files.results, report.markdown]));
+}
+
+async function ablation(rootDir: string, values: Record<string, unknown>, output: Output, statfs?: Statfs): Promise<void> {
+  const { config, night, nightDir, folders } = evaluated(rootDir, values);
+  if (ladderOf(config)[0] === "tirion" && !findTirion(config.env)) throw new Error("cannot find tirion");
+  const stop = new AbortController();
+  const onSigint = () => stop.abort();
+  process.once("SIGINT", onSigint);
+  try {
+    const result = await runAblation({
+      config,
+      night,
+      nightDir,
+      folders,
+      sample: Number(values.sample ?? 20),
+      seed: Number(values.seed ?? 1),
+      budgetUsd: values["budget-usd"] === undefined ? undefined : Number(values["budget-usd"]),
+      statfs,
+      signal: stop.signal,
+      echo: (line) => output.out(line),
+    });
+    const files = writeResults(nightDir, folders);
+    output.out(block([`${result.runs.length} of ${result.sample} mutant(s) ran both ways.`, files.results]));
+  } finally {
+    process.removeListener("SIGINT", onSigint);
+  }
+}
+
 /** Serves until Ctrl+C. It only reads, so it can run beside a night. */
 async function dashboard(
   rootDir: string,
@@ -393,6 +470,10 @@ export async function run(
     output.out(HELP);
     return 0;
   }
+  if (command === "eval" && rest[0] === "ablation") {
+    command = "eval ablation";
+    rest = rest.slice(1);
+  }
   if (command === "schedule") {
     command = `schedule ${rest[0] ?? ""}`.trim();
     rest = rest.slice(1);
@@ -419,6 +500,8 @@ export async function run(
     else if (command === "status") await status(rootDir, values, output, statfs);
     else if (command === "plan") await plan(rootDir, values, output, statfs, machine);
     else if (command === "report") report(rootDir, values, output);
+    else if (command === "eval") await evaluate(rootDir, values, output);
+    else if (command === "eval ablation") await ablation(rootDir, values, output, statfs);
     else if (command === "dashboard") await dashboard(rootDir, values, output, statfs, signal);
     else await fork(rootDir, values, output);
   } catch (error) {

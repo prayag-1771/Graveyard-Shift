@@ -102,7 +102,7 @@ test("the report has every section, in order, with the night's numbers", (t) => 
   const files = writeMorningReport(nightDir, projectConfig(dir));
   const md = readFileSync(files.markdown, "utf8");
 
-  const sections = ["Your tests got stronger overnight.", "## What I did", "## Bugs your tests now catch", "## Needs you", "## How to check"];
+  const sections = ["Your tests got stronger overnight.", "## What I did", "## Bugs your tests now catch", "## Needs you", "## Metrics", "## How to check"];
   const positions = sections.map((section) => md.indexOf(section));
   assert.ok(positions.every((p, i) => p >= 0 && (i === 0 || p > positions[i - 1]!)), md);
 
@@ -176,7 +176,7 @@ test("the HTML report is self-contained, fits a phone and escapes its text", (t)
   assert.match(html, /drops &lt;negative&gt; \| values/);
   assert.match(html, /<a href="https:\/\/github\.com\/x\/y\/pull\/3">/);
   assert.doesNotMatch(html, /<script|<link|<img|@import|url\(/);
-  for (const heading of ["What I did", "Bugs your tests now catch", "Needs you", "How to check"]) {
+  for (const heading of ["What I did", "Bugs your tests now catch", "Needs you", "Metrics", "How to check"]) {
     assert.ok(html.includes(`<h2>${heading}</h2>`), heading);
   }
 });

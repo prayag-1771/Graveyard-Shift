@@ -7,7 +7,7 @@ import { runCommand } from "./tools/exec.ts";
 
 const TICK_MS = 30_000;
 /** A timer or a lease renewal further apart than this means the machine slept. */
-const SLEEP_GAP_MS = 2 * 60_000;
+export const SLEEP_GAP_MS = 2 * 60_000;
 
 /** The part of a child process that is used; tests stand in for it. */
 export interface AwakeChild {

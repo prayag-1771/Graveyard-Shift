@@ -1,5 +1,5 @@
 // Parallel workers: sharded queues, one git worktree each, and merging their branches. SPEC.md section 19.
-import { existsSync, lstatSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import type { WorkQueue, WorkQueueItem } from "@future-agi/omega-core/harness-os-process-queue";
 import type { UnitConfig } from "./config.ts";
@@ -124,6 +124,26 @@ async function listWorktrees(repo: string): Promise<Map<string, Worktree>> {
     }
   }
   return trees;
+}
+
+/**
+ * A detached worktree at `ref` beside the target, for work that must leave every branch alone.
+ * Removing it takes the node_modules link away first, so that nothing is deleted through it.
+ */
+export async function scratchWorktree(targetDir: string, suffix: string, ref: string) {
+  if (!existsSync(path.join(targetDir, ".git"))) throw new Error(`the target is not cloned yet: ${targetDir}`);
+  const dir = `${targetDir}-${suffix}`;
+  const remove = async () => {
+    const link = path.join(dir, "node_modules");
+    if (lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(link);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    await git(targetDir, ["worktree", "prune"]);
+  };
+  await remove();
+  await excludeFromGit(targetDir, "node_modules");
+  await git(targetDir, ["worktree", "add", "--quiet", "--detach", dir, ref], { timeoutMs: WORKTREE_TIMEOUT_MS });
+  linkModules(targetDir, dir);
+  return { dir, remove };
 }
 
 function linkModules(targetDir: string, dir: string): void {
