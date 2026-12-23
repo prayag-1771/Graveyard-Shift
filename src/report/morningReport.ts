@@ -37,6 +37,8 @@ interface Event {
   time: string;
   agent: string;
   message: string;
+  /** Written for the dashboard only. */
+  note?: boolean;
 }
 
 /** A kill can leave a torn last line. */
@@ -64,7 +66,7 @@ function dateTime(time: number): string {
 function timeline(events: Event[]) {
   // The report's own events are left out, so that rebuilding it later gives the same times.
   // Nor does the line a process logs before it knows it is a restart: it would count the downtime.
-  const work = events.filter((event) => event.agent !== "report" && !event.message.startsWith("tracing to "));
+  const work = events.filter((event) => !event.note && event.agent !== "report" && !event.message.startsWith("tracing to "));
   const restarts: { at: number; resumed: string[] }[] = [];
   let worked = 0;
   let segmentStart = Date.parse(work[0]?.time ?? "");

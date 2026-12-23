@@ -469,6 +469,9 @@ async function runJob(
   const { item, leaseId } = job;
   const label = jobLabel(item);
   const agent = item.kind === "kill-mutant" ? "hunter" : "mutator";
+  const running = { event: "job", worker: context.worker, kind: item.kind, label };
+  log.note(agent, `started ${label}`, { ...running, state: "started" });
+  noteCounts(context);
   const stopHeartbeat = startHeartbeat(
     queue,
     leaseId,
@@ -496,6 +499,8 @@ async function runJob(
       // Ctrl+C also reaches the child processes, so this is not the job's failure.
       queue.defer(leaseId, "process stopped");
     } else if (deferred) {
+      const cause = { event: "deferral", model: deferred.model, error: deferred.name, retryInMs: deferred.retryInMs };
+      log.note("system", deferred.message, { ...cause, label });
       // Deferring uses up no attempt.
       queue.defer(leaseId, deferred.message, { retryInMs: deferred.retryInMs });
       const now = (options.now ?? Date.now)();
@@ -522,6 +527,13 @@ async function runJob(
     // The lease ran out (a sleeping laptop, say). The sweep will queue the job again.
     log.log("system", `could not record the outcome of ${label}: ${(error as Error).message}`);
   }
+  log.note(agent, `ended ${label}`, { ...running, state: "ended" });
+  noteCounts(context);
+}
+
+/** The dashboard reads the queue's counts from the events, not from the queue files. */
+function noteCounts({ log, queue }: NightContext): void {
+  log.note("system", "queue counts", { event: "counts", counts: countJobs(queue) });
 }
 
 /** The supervisor or one worker: each runs one job at a time, all of them side by side. */
@@ -722,7 +734,10 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
     targetDir: path.resolve(config.rootDir, config.target.dir),
     queue,
     log,
-    spend: (usd) => appendFileSync(path.join(nightDir, "spend.jsonl"), `${JSON.stringify({ usd })}\n`),
+    spend: (usd) => {
+      appendFileSync(path.join(nightDir, "spend.jsonl"), `${JSON.stringify({ usd })}\n`);
+      log.note("system", "spend", { event: "spend", usd, totalUsd: moneySpent(nightDir) });
+    },
     budgetUsd: options.budgetUsd ?? config.budgetUsd,
     signal,
     fetch: options.fetch,
@@ -730,10 +745,14 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
     ledger: openLedger(ledgerFile, (message) => log.log("system", message)),
   };
 
+  // Not before the leases are reclaimed: another process may turn out to be running this night.
+  let started = false;
   try {
     let stoppedByDisk = false;
     // First, as it stops here when another process is running this night.
     if (queue.size() > 0) await reclaimStaleLeases(context, queues.all, now, signal);
+    started = true;
+    log.note("system", "night process started", { event: "start", workers, budgetUsd: context.budgetUsd });
     if (resumed && !signal?.aborted) await recoverTarget(context.targetDir, `${branch.prefix}${night}`, workers);
     // Before anything reads the target: a killed probe may have left a mutant in it.
     for (const file of await restoreLeftovers(runsDir, context.targetDir)) {
@@ -745,6 +764,7 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
       context.nightBranch = nightBranch;
       // Also completes a queue that a kill left only partly seeded.
       await seedQueue({ ...context, config: { ...chosen, workers } }, now());
+      noteCounts(context);
       const unmerged = new Set<number>();
       const merge = () => mergeWorkers(context.targetDir, branch, workers, log, unmerged);
       const lanes = makeLanes(context, queues, dirs, selected);
@@ -774,6 +794,11 @@ export async function runNight(options: NightOptions): Promise<"finished" | "sto
     }
     return "finished";
   } finally {
+    try {
+      if (started) log.note("system", "night process ended", { event: "end" });
+    } catch {
+      // A full disk must not hide why the night ended.
+    }
     queue.close?.();
     // Last, so that the report is already written.
     await tracing.close();

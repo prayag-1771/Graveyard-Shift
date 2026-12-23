@@ -5,6 +5,7 @@ import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import { ladderOf } from "./agents/ladder.ts";
 import { findTirion } from "./agents/tirionWriter.ts";
 import { ConfigError, loadConfig, modelList, pathInside, selectUnits, type LoadedConfig } from "./config.ts";
+import { DEFAULT_PORT, startDashboard } from "./dashboard/server.ts";
 import { DiskError, freeSpace, type Statfs } from "./disk.ts";
 import { finishNight } from "./finish.ts";
 import { killMutantJob } from "./jobs/killMutant.ts";
@@ -27,6 +28,7 @@ Commands:
   night [--until HH:MM] [--budget-usd N]   Run (or resume) tonight's shift
   status                                   Queue counts, current job, money spent
   report [--night <name>]                  Rebuild the morning report
+  dashboard [--port N] [--night <name>]    Serve a live page on 127.0.0.1 (port 4321)
   help                                     Show this help
 
 Options:
@@ -53,6 +55,7 @@ const COMMANDS: Record<string, ParseArgsOptionsConfig> = {
   night: { ...UNITS, ...LEDGER, until: { type: "string" }, "budget-usd": { type: "string" } },
   status: { ...UNITS, ...LEDGER },
   report: { ...NIGHT, ...LEDGER },
+  dashboard: { ...NIGHT, port: { type: "string" } },
 };
 
 export interface Output {
@@ -92,6 +95,10 @@ function checkValues(values: Record<string, unknown>): void {
     throw new Error("--units needs at least one unit name");
   }
   if (config === "") throw new Error("--config needs a path");
+  const { port } = values;
+  if (typeof port === "string" && !(/^\d{1,5}$/.test(port) && Number(port) <= 65535)) {
+    throw new Error("--port must be a number from 0 to 65535");
+  }
 }
 
 function unitNames(values: Record<string, unknown>): string[] | undefined {
@@ -215,6 +222,34 @@ function report(rootDir: string, values: Record<string, unknown>, output: Output
   output.out(block([files.markdown, files.html]));
 }
 
+/** Serves until Ctrl+C. It only reads, so it can run beside a night. */
+async function dashboard(
+  rootDir: string,
+  values: Record<string, unknown>,
+  output: Output,
+  statfs?: Statfs,
+  signal?: AbortSignal,
+): Promise<void> {
+  const { config } = load(rootDir, values);
+  const named = values.night as string | undefined;
+  if (named !== undefined && !existsSync(path.join(rootDir, "runs", named))) {
+    throw new Error(`There is no night ${named} in ${path.join(rootDir, "runs")}`);
+  }
+  const port = values.port === undefined ? DEFAULT_PORT : Number(values.port);
+  const server = await startDashboard({ config, night: named, port, statfs });
+  output.out(`Dashboard: ${server.url} (Ctrl+C to stop)`);
+  const stop = new AbortController();
+  const onSigint = () => stop.abort();
+  process.once("SIGINT", onSigint);
+  const stopped = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
+  try {
+    if (!stopped.aborted) await new Promise((resolve) => stopped.addEventListener("abort", resolve, { once: true }));
+  } finally {
+    process.removeListener("SIGINT", onSigint);
+    await server.close();
+  }
+}
+
 async function fork(rootDir: string, values: Record<string, unknown>, output: Output): Promise<void> {
   const { config } = load(rootDir, values);
   const force = values.force === true;
@@ -242,6 +277,8 @@ export async function run(
   output: Output = consoleOutput,
   rootDir = process.cwd(),
   statfs?: Statfs,
+  /** Stops the dashboard, as Ctrl+C does. */
+  signal?: AbortSignal,
 ): Promise<number> {
   const [command, ...rest] = argv;
   if (command === undefined || command === "help" || argv.includes("--help") || argv.includes("-h")) {
@@ -267,6 +304,7 @@ export async function run(
     else if (command === "status") await status(rootDir, values, output, statfs);
     else if (command === "plan") await plan(rootDir, values, output, statfs);
     else if (command === "report") report(rootDir, values, output);
+    else if (command === "dashboard") await dashboard(rootDir, values, output, statfs, signal);
     else await fork(rootDir, values, output);
   } catch (error) {
     // A ConfigError lists one problem per line, with its values made safe where it is built.

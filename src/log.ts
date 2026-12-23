@@ -6,6 +6,8 @@ export type Agent = "scout" | "mutator" | "hunter" | "triage" | "sonar" | "repor
 
 export interface NightLog {
   log(agent: Agent, message: string, detail?: Record<string, unknown>): void;
+  /** Detail for the dashboard: goes to events.jsonl only, marked `note`, not to the readable log. */
+  note(agent: Agent, message: string, detail: Record<string, unknown>): void;
 }
 
 /** Local time as HH:MM. */
@@ -41,15 +43,23 @@ export function createNightLog(
   const redact = (text: string) => secrets.reduce((out, secret) => out.replaceAll(secret, "[redacted]"), text);
   mkdirSync(runDir, { recursive: true });
 
+  function record(date: Date, agent: Agent, message: string, detail?: Record<string, unknown>, note?: true) {
+    // Redacted first, so that the cap cannot leave part of a secret behind.
+    const safeMessage = safeText(redact(message));
+    const event = { time: date.toISOString(), agent, message: safeMessage, ...(detail && { detail }), note };
+    const json = JSON.stringify(event, (_key, value: unknown) => (typeof value === "string" ? redact(value) : value));
+    // Each append is a single write of one whole line.
+    appendFileSync(path.join(runDir, "events.jsonl"), `${json}\n`);
+    return safeMessage;
+  }
+
   return {
+    note(agent, message, detail) {
+      record(now(), agent, message, detail, true);
+    },
     log(agent, message, detail) {
       const date = now();
-      // Redacted first, so that the cap cannot leave part of a secret behind.
-      const safeMessage = safeText(redact(message));
-      const event = { time: date.toISOString(), agent, message: safeMessage, ...(detail && { detail }) };
-      const json = JSON.stringify(event, (_key, value: unknown) => (typeof value === "string" ? redact(value) : value));
-      // Each append is a single write of one whole line.
-      appendFileSync(path.join(runDir, "events.jsonl"), `${json}\n`);
+      const safeMessage = record(date, agent, message, detail);
       const line = formatLine(date, agent, safeMessage);
       appendFileSync(path.join(runDir, "night-shift.log"), `${line}\n`);
       options.echo?.(line);

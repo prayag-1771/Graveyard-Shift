@@ -615,6 +615,13 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
     });
     const tools = new ToolRegistry();
     for (const tool of definition.tools) tools.register(tool);
+    /** Tells the dashboard which step is starting. */
+    const noteStep = (id: string | undefined) => {
+      const index = STEPS.indexOf(id as (typeof STEPS)[number]);
+      if (index < 0) return;
+      const detail = { event: "step", worker: context.worker, label, step: index + 1, of: STEPS.length, name: id };
+      log.note("hunter", `step ${index + 1} of ${STEPS.length} (${id}) for ${label}`, detail);
+    };
     const runner = new AgentWorkflowRunner({
       runtime: new OmegaRuntime({ ...traced, tools }),
       // Every step is safe to run again after a kill, so no tool journal is kept.
@@ -625,6 +632,7 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
           writeJson(checkpointFile, event.checkpoint);
           // A whole step got through, so the outages before it were not in a row with later ones.
           clearOutages(nightDir, key);
+          noteStep(event.checkpoint.nextNodeIds[0]);
         }
       },
     });
@@ -656,6 +664,7 @@ export function killMutantJob(options: KillMutantOptions = {}): JobHandler {
       rmSync(checkpointFile, { force: true });
     };
     let result: Verdict;
+    noteStep(resumable ? resumable.nextNodeIds[0] : STEPS[0]);
     try {
       const run = resumable
         ? await runner.resume(definition.workflow, input, { checkpoint: resumable })

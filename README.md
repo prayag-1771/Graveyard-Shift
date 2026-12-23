@@ -120,6 +120,7 @@ node src/cli.ts night --until 07:00
 | `night [--until HH:MM] [--budget-usd N]` | Runs or resumes tonight's shift. |
 | `status` | Queue counts, the current job, money spent. |
 | `report [--night <name>]` | Rebuilds the morning report. |
+| `dashboard [--port N] [--night <name>]` | A live page of the night on `127.0.0.1`; only reads. |
 | `setup-fork [--force]` | Adds the SonarQube workflow to the fork's base branch. |
 
 ## Tools
