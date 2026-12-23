@@ -23,6 +23,7 @@ Built for the [Night Shift hackathon](https://www.wemakedevs.org/hackathons/nigh
 
 | Look here | |
 | --- | --- |
+| The demo video (2 min 34 s) | [youtu.be/gH4fYTmuOPA](https://youtu.be/gH4fYTmuOPA): Tirion building it, the agents at work, and the pull-the-plug test |
 | The pull request from the first real night | [prayag-1771/dayjs#3](https://github.com/prayag-1771/dayjs/pull/3): 81 tests, quality gate passed |
 | The run log (6 h 19 min unattended in a row) | [runs/2026-12-23/night-shift.log](runs/2026-12-23/night-shift.log) |
 | The morning report | [runs/2026-12-23/morning-report.md](runs/2026-12-23/morning-report.md) (also [as a page](runs/2026-12-23/morning-report.html)) |
