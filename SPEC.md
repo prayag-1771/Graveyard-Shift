@@ -437,6 +437,18 @@ readable on a phone). Sections, in order:
 5. **How to check:** `git checkout graveyard/night-<date>` and the command that runs only the
    graveyard tests.
 
+Keep it short: no list in "What I did" grows with the night.
+
+- **A restart is one line.** The jobs it resumed are counted once each, however often the log says
+  one was picked up again. Name the first 3 in the order they resumed, with their step, then
+  `and <n> more`: `Restarted at 12:02: resumed 63 job(s) from their last saved step:
+  customParseFormat Regex at L3 (step 5 of 8, write); ...; and 60 more`. With none:
+  `Restarted at 12:02: no step to resume`. On the first real night this line was 51 KB.
+- **Jobs stopped part way:** with 5 or fewer, one line each as now. With more, one line:
+  `Stopped part way, saved for the next night: 184 mutant(s): customParseFormat 52, utc 41, ...`,
+  units by count, largest first. On the first real night there were 184 such lines.
+- Both rules hold for the HTML report too.
+
 ## 14. Done means
 
 - `npm test` passes, with coverage written. `tsc --noEmit` passes. The Sonar gate passes on `main`.
