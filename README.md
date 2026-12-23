@@ -205,23 +205,36 @@ A team can start it at night and go to bed:
 
 The crew is meant to be killed at any moment. To see it carry on, run a short night on one small unit:
 
-1. Start it: `node src/cli.ts night --night plug-test --units relativeTime --ledger plug-test --until <an hour from now, HH:MM>`
-2. Wait until `runs/plug-test/night-shift.log` shows `attempt 1 for relativeTime ...: writer ...`.
+1. Start it: `node src/cli.ts night --night plug-test --units relativeTime --ledger plug-test --until <two hours from now, HH:MM>`
+   (a night stops taking new jobs 45 minutes before `--until`).
+2. Wait until `runs/plug-test/night-shift.log` shows `attempt 1 for relativeTime ...: writer ...`
+   (about 10 minutes: setting up the target, then the first Stryker scan).
 3. Kill it: close the terminal window, or `taskkill /F /PID <pid>` (`kill -9` on Linux or macOS).
 4. Run the same command again.
 
-The log then says what it found. These lines are from the first real night, which was killed with
-`taskkill /F` at 12:01 (after the laptop had slept) and started again:
+The log then says what it found. These lines are from a rehearsal on 23 December, killed with
+`taskkill /F` 15 seconds after Tirion started writing:
+
+```
+20:33 hunter   attempt 1 for relativeTime EqualityOperator at L42:21: writer tirion
+20:33 system   restart: 1 done, 7 queued, 1 leased (stale, held by pid 21832)
+20:33 system   waiting for the stale lease to expire at 20:34
+20:34 system   lease expired on relativeTime EqualityOperator at L42:21: queued again
+20:40 hunter   killed relativeTime ConditionalExpression at L44:11 (test passes 3/3)
+```
+
+The killed job goes back into the queue behind the jobs already waiting, and one unit's jobs run on
+one worker, one at a time, so on relativeTime it comes back 15 to 25 minutes later. It then goes on
+from its last saved step and the log says `picked up again from step <n> of 9 (<step>) for <mutant>`.
+On the first real night, killed at 12:01 after the laptop had slept, it looked like this (that
+night's workflow had 8 steps; `recheck` came later):
 
 ```
 12:02 system   restart: 1 done, 85 queued, 2 leased (stale, held by pid 23040)
-12:02 system   waiting for the stale lease to expire at 12:01
-12:02 system   lease expired on mutate-unit devHelper: queued again
 12:02 system   lease expired on customParseFormat Regex at L3: queued again
+15:32 system   picked up again from step 5 of 8 (write) for customParseFormat Regex at L3
 ```
 
-Once the stale lease has expired (45 seconds at most), the job that was killed goes on from its
-last saved step, and the log says `picked up again from step <n> of 9 (<step>) for <mutant>`.
 Finished steps are not run again, and no test is committed twice: each commit carries a `Mutant-Id:`
 trailer, and the crew checks for it before it commits.
 
@@ -297,6 +310,9 @@ is needed; the crew installs it with pip.
   ([22ac2c5](https://github.com/prayag-1771/dayjs/commit/22ac2c5)). Verify now runs dayjs's eslint
   on each new test ([34f902a](https://github.com/prayag-1771/Graveyard-Shift/commit/34f902a)), but
   no full night has run with it yet.
+- **"What went wrong" at the top of the morning report is specified, not built.** SPEC.md §13
+  item 1b was written on 23 December, but Tirion's allowance ran out before it could build it.
+  Until then the same facts are in the report's What I did section.
 - **One red check on the PR is dayjs's own.** dayjs's `test/plugin/timezone.test.js` fails on the
   fork's CI, on the base branch `dev` too ([run](https://github.com/prayag-1771/dayjs/actions/runs/51142304612)),
   and under India time on this machine. The crew left that unit out, and the PR does not touch it.
