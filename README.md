@@ -15,7 +15,124 @@ adds tests, and every test it adds is checked by a program, not by a model's opi
 Built for the [Night Shift hackathon](https://www.wemakedevs.org/hackathons/nightshift) with
 **Tirion** and **SonarQube** (Sonar) and **Omega** (Future AGI).
 
-> Work in progress. The design is in [SPEC.md](SPEC.md), and the build plan in [BUILD_PROMPTS.md](BUILD_PROMPTS.md).
+## What a night looks like
+
+The crew runs on a fork of [dayjs](https://github.com/iamkun/dayjs), a popular date library with a
+large test suite. Even so, Stryker finds mutants that no test catches. On a trial night, one of
+them changed the regex that parses ISO durations on line 12 of the duration plugin, so that it
+accepted a string with junk at the end. Every dayjs test still passed. The crew found an input
+where the two versions disagree, Tirion wrote this test, the crew proved under three time zones
+that it passes on the real code and fails on the mutant, and committed it:
+
+```js
+test('graveyard: Regex at L12 accepts ISO string with trailing garbage', () => {
+  expect(dayjs.duration('P1DX').toISOString()).toBe('P0D')
+})
+```
+
+```
+test(duration): kill Regex mutant at L12
+
+accepts ISO string with trailing garbage
+
+Mutant-Id: mutant:src/plugin/duration/index.js:12:30-12:195:Regex:455afd4d
+```
+
+Each commit carries a `Mutant-Id:` trailer, so the next night knows the mutant is dead and does
+not work on it again.
+
+## How it works
+
+```mermaid
+flowchart LR
+  SQ[SonarQube Cloud<br/>ranks risky files] --> Q[(Omega work queue)]
+  Q -- mutate-unit --> ST[Stryker<br/>plants mutants]
+  ST -- survivors --> Q
+  Q -- kill-mutant --> W[Omega workflow<br/>witness, triage, write,<br/>verify, review, commit]
+  W -- writer --> T[Tirion]
+  W -- verify --> ST
+  W --> G[(night branch)]
+  G -- draft PR --> SQ
+  SQ -- quality gate --> R[Morning report]
+```
+
+1. **Scout.** SonarQube ranks the target's files by cognitive complexity and missing coverage.
+2. **Mutator.** Stryker plants every mutant it can in each unit and runs that unit's tests. Every
+   mutant that survives becomes one `kill-mutant` job in an Omega work queue.
+3. **Hunter.** For each survivor, an Omega workflow, with a checkpoint after every step:
+   - **witness**: a prober agent looks for an input where the real code and the mutant give
+     different answers, and the crew runs both versions to check it;
+   - **triage**: an agent decides whether the mutant can be caught at all, or is equivalent;
+   - **write**: Tirion writes one test into the unit's graveyard file. If that fails, an Omega
+     writer tries, then a stronger model;
+   - **verify** (programs only): only the graveyard file changed, the test passes on the real code
+     three times under three time zones, it follows the lint rules, and Stryker reports the mutant
+     killed;
+   - **review**: the other side reviews it. Tirion with its SonarQube checks reviews tests that
+     Omega wrote, and an Omega reviewer reviews tests that Tirion wrote;
+   - **commit** with a `Mutant-Id:` trailer.
+4. **Morning.** The crew merges the workers' branches, rescores each unit, pushes the night branch
+   to the fork and opens a draft PR there (never upstream). SonarQube checks the PR. The morning
+   report lists every bug the tests now catch, what needs a human, and the scores before and after.
+
+More detail: [docs/architecture.md](docs/architecture.md). Every rule: [SPEC.md](SPEC.md).
+
+## Built to be left running
+
+A team can start it at night and go to bed:
+
+- **Kill it any time.** The queue is an append-only event log with leases. Workflows checkpoint
+  after every step. Git work happens in worktrees that are checked when the crew starts. Run
+  `night` again and it carries on where it stopped, with no duplicate commits.
+- **It knows when to stop.** It stops taking new mutants 45 minutes before `--until`, keeps to
+  `--budget-usd`, and wraps up early when the disk gets low.
+- **Free models run out, and it plans for that.** Each model role is a list. When a model's daily
+  quota is used up, the crew writes it down and moves to the next model, and it does the same
+  when Tirion's allowance runs out. When a provider is down, the job waits and tries again later
+  without using up an attempt.
+- **Nothing is taken on trust.** A test counts only when Stryker says it kills the mutant, and a
+  kill counts only once the commit is on the base branch.
+- **Everything is logged.** `runs/<night>/night-shift.log` for people, `events.jsonl` for
+  programs, and a trace of every agent step in `trace.json` and in Future AGI.
+
+## Run it
+
+You need Node.js 22.18 or later, git, and a GitHub fork of the target repo.
+
+1. Clone this repo and run `npm ci`.
+2. Copy `.env.example` to `.env` and fill it in. Never commit `.env`.
+   - `SONAR_TOKEN`: a SonarQube Cloud token.
+   - `GEMINI_API_KEY`: a Google AI Studio key, for the Omega agents.
+   - `FI_API_KEY` and `FI_SECRET_KEY`: Future AGI keys, to send traces there (optional).
+   - `GITHUB_TOKEN`: optional if `gh auth login` is done.
+3. Edit `graveyard.config.json`: the target repo, its test command and the units to mutate.
+4. Once per fork: `node src/cli.ts setup-fork`, which adds the SonarQube workflow to the fork.
+5. Check the plan, then start the night:
+
+```
+node src/cli.ts plan
+node src/cli.ts night --until 07:00
+```
+
+| Command | What it does |
+| --- | --- |
+| `plan` | Prints the ranked units and tonight's work. Changes nothing. |
+| `night [--until HH:MM] [--budget-usd N]` | Runs or resumes tonight's shift. |
+| `status` | Queue counts, the current job, money spent. |
+| `report [--night <name>]` | Rebuilds the morning report. |
+| `setup-fork [--force]` | Adds the SonarQube workflow to the fork's base branch. |
+
+## Tools
+
+- **Tirion**: built this repo from [SPEC.md](SPEC.md) and [BUILD_PROMPTS.md](BUILD_PROMPTS.md), and
+  writes and reviews tests during the night.
+- **SonarQube Cloud**: the quality gate on this repo and on every night's PR, and the ranking of
+  which files to work on first.
+- **Omega** (`@future-agi/omega-core`): the work queue, workflows with checkpoints, the agents
+  (prober, triage, writer, reviewer) and tracing.
+- **Stryker**: mutation testing.
+- **Gemini** (free tier): the models behind the Omega agents.
+- **GitHub Actions**: runs SonarQube analysis and the tests.
 
 ## License
 
